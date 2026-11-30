@@ -100,6 +100,7 @@ test("derives the merge advice the action would show", () => {
   assert.equal(adviceLabel(run([finding("high", "defect", "A")], {})), "fix, then merge");
   assert.equal(adviceLabel(run([finding("medium", "test", "A")], {})), "merge and fast-follow");
   assert.equal(adviceLabel(run([], {}, "unclear")), "needs a maintainer's decision");
+  assert.equal(adviceLabel({ ...run([finding("high", "defect", "A")], {}), mergeVerdict: "merge_and_fast_follow" }), "merge and fast-follow");
 });
 
 test("counts how often each labeled finding was reported, and how", () => {

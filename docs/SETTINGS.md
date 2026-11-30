@@ -32,7 +32,7 @@ RB_MODEL_EXTRA_BODY_BY_MODEL='{"anthropic/":{"cache_control":{"type":"ephemeral"
 
 `usage.include` asks OpenRouter to report what each call cost. Anthropic models through OpenRouter cache a prompt prefix only when asked, so `RB_MODEL_EXTRA_BODY_BY_MODEL` asks for it for those models alone, and the other models of a run do not get the field. A review resends a growing conversation every turn, so caching decides most of its cost. A call whose response has no `usage.cost` leaves the run's cost `null`, and cost summaries say `unknown`. Token usage is still recorded.
 
-To call OpenAI directly, set `RB_MODEL_BASE_URL=https://api.openai.com/v1` and `RB_MODEL_API=responses`, and put the OpenAI key in `MODEL_API_KEY`. The Responses API lets the reviewer replay encrypted reasoning without storing the conversation with OpenAI. You must also set `RB_CONFIG_MODEL` to an OpenAI model ID without the `openai/` prefix; the default is an OpenRouter ID and will not work here. Any explicitly configured verifier, follow-up, fit, or fixes model must also use an OpenAI model ID. The Responses API reports tokens but no billed cost, so the cost is `unknown`.
+To call OpenAI directly, set `RB_MODEL_BASE_URL=https://api.openai.com/v1` and `RB_MODEL_API=responses`, and put the OpenAI key in `MODEL_API_KEY`. The Responses API lets the reviewer replay encrypted reasoning without storing the conversation with OpenAI. You must also set `RB_CONFIG_MODEL` to an OpenAI model ID without the `openai/` prefix; the default is an OpenRouter ID and will not work here. Any explicitly configured verifier, follow-up, fit, fixes or merge verdict model must also use an OpenAI model ID. The Responses API reports tokens but no billed cost, so the cost is `unknown`.
 
 For direct OpenAI reasoning models, use `responses` or `auto`. The chat client sends `max_tokens`, which those models do not accept; forcing `chat` is not supported for them. A proxy for those models needs an explicit `responses` selection.
 
@@ -42,7 +42,7 @@ Benchmark runs must allow the configured host. [The Claude Code engine](#the-cla
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RB_CONFIG_ENGINE` | `api` | `claude-code` runs each review, verification and fit pass with `claude -p` instead of the chat API. See [The Claude Code engine](#the-claude-code-engine). |
+| `RB_CONFIG_ENGINE` | `api` | `claude-code` runs each review, verification, fit and merge verdict pass with `claude -p` instead of the chat API. See [The Claude Code engine](#the-claude-code-engine). |
 | `RB_CONFIG_FALLBACK` | `off` | With `claude-code`, a model on an OpenAI-compatible endpoint that takes over when claude fails. See [The Claude Code engine](#the-claude-code-engine). |
 | `RB_CONFIG_MODEL` | `openai/gpt-6-luna` | Reviewer model. A comma-separated list runs one independent review per model. A model followed by `@maintainability` or `@tests` reviews for that one thing only, in place of the full review. |
 | `RB_CONFIG_VERIFIER` | first reviewer model | Model for the verification pass. |
@@ -55,6 +55,7 @@ Benchmark runs must allow the configured host. [The Claude Code engine](#the-cla
 | `RB_CONFIG_MIN_SEVERITY` | `low` | Drop findings less severe than this before verification. One of `high`, `medium` or `low`. |
 | `RB_CONFIG_FIT` | none | A model that says whether the change belongs in the project, judged by the goals and design the project states. It runs after the review and is told the findings, writes `fit.json` beside the findings file, and never changes the findings. |
 | `RB_CONFIG_FIXES` | none | A model that writes a fix for each final finding whose remedy is a small change to the lines it names: at most 10 lines replaced, on or next to the finding's lines. It runs after the review, reserves time for a configured fit assessment, and never changes the findings. It does not edit the checkout or post GitHub suggestions. A fix is written to the details file as the finding's `fix`, with `start_line`, `end_line` and `replacement`. Most findings get none. |
+| `RB_CONFIG_MERGE_VERDICT` | none | A model that weighs the final findings and says whether to `merge`, `merge_and_fast_follow` or `fix_then_merge`, judged by what happens if the change merges with each finding. It runs beside the fixes and the fit assessment, writes `merge_verdict.json` beside the findings file, and never changes the findings. The file holds the `verdict`, a short `summary` and `blocking`, the positions in the findings list, starting at 0, of the findings to fix first. A review with no findings gets none. |
 | `RB_CONFIG_EFFORT` | provider default | Reasoning effort, for models that accept one. |
 | `RB_CONFIG_MODE` | `human` | Who reads the review. `agent` writes a thorough review for an agent that manages the pull request: the cap defaults to 80, and with `RB_CONFIG_SWARM=on` each message starts with the finding's severity and how many verifiers confirmed it, and every swarm agent runs twice. `human` writes a shorter review for people to read. The benchmark runs `agent`. |
 | `RB_CONFIG_MAX_FINDINGS` | `25`, or `80` in agent mode | Cap on findings per pull request. |
@@ -71,7 +72,7 @@ Setting `RB_CONTEXT_OUT` to a path makes the container write what each model rea
 
 ## The Claude Code engine
 
-`RB_CONFIG_ENGINE=claude-code` runs each review, verification and fit pass with Claude Code (`claude -p`) instead of the chat API. Claude Code gets none of its own tools. It reads the checkout only through the reviewer's read tools. The naive baseline is one `claude` run with no tools at all.
+`RB_CONFIG_ENGINE=claude-code` runs each review, verification, fit and merge verdict pass with Claude Code (`claude -p`) instead of the chat API. Claude Code gets none of its own tools. It reads the checkout only through the reviewer's read tools. The naive baseline is one `claude` run with no tools at all.
 
 - **Image.** Claude Code is left out of the image by default. Name an exact version at build time to include it: `docker build --build-arg CLAUDE_CODE_VERSION=2.1.321 .`
 - **Credential and host.** Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, in place of `MODEL_API_KEY`. With neither set, it uses the claude CLI's own login, which is how [the local runner](LOCAL.md) reviews as whoever ran `claude auth login`. The reviewer checks that login with `claude auth status` before it starts. On macOS the login is kept in the keychain, so a locked keychain reads as signed out. A container has no CLI login unless one is mounted, so give it a token. It reaches Anthropic's API in place of `RB_MODEL_BASE_URL`. Nonessential traffic, including telemetry and automatic updates, is disabled.

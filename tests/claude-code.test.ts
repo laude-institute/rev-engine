@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -687,4 +687,29 @@ test("the entry point writes each fix alongside its finding and omits missing fi
   assert.equal(Object.hasOwn(details.findings[0], "fix"), false);
   assert.equal(details.findings[1].title, "Incorrect assignment");
   assert.deepEqual(details.findings[1].fix, { start_line: 2, end_line: 2, replacement: "export const b = a + 1;" });
+});
+
+test("the entry point writes the merge verdict beside the findings file, and none when it is not asked for", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rev-merge-verdict-"));
+  writeFileSync(join(dir, "a.ts"), "export const a = 1;\nexport const b = 2;\n");
+  writeFileSync(join(dir, "diff.patch"), "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -0,0 +1,2 @@\n+export const a = 1;\n+export const b = 2;\n");
+  const findings = [{ file: "a.ts", start_line: 2, end_line: 2, severity: "medium", kind: "defect", title: "Incorrect assignment", detail: "The assignment must reference its dependency." }];
+  const env = {
+    PATH: `${dir}:${process.env.PATH}`, HOME: dir, RB_NWO: "fixture/repo", RB_PR_NUMBER: "1", RB_BASE: "a".repeat(40), RB_HEAD: "b".repeat(40),
+    RB_REPO: dir, RB_DIFF: join(dir, "diff.patch"), RB_PR_JSON: join(dir, "missing.json"),
+    RB_CONFIG_ENGINE: "claude-code", RB_CONFIG_MODEL: "opus", CLAUDE_CODE_OAUTH_TOKEN: "fixture-only", RB_CONFIG_SECOND_LOOK: "off", RB_CONFIG_VERIFY: "off", RB_CONFIG_RETRY_EMPTY: "off",
+  };
+  const verdict = { verdict: "merge_and_fast_follow", summary: "The wrong value is only read by a debug command.", blocking: [] };
+  const claude = fake([done(findings, 2), { result: { type: "result", subtype: "success", num_turns: 2, structured_output: verdict } }]);
+  symlinkSync(claude.command, join(dir, "claude"));
+  await promisify(execFile)(process.execPath, [join(import.meta.dirname, "../src/main.ts")], { timeout: 30_000, env: { ...env, RB_OUT: join(dir, "on", "findings.json"), RB_CONFIG_MERGE_VERDICT: "opus" } });
+  assert.equal(JSON.parse(readFileSync(join(dir, "on", "findings.json"), "utf8")).findings.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "on", "merge_verdict.json"), "utf8")), { ...verdict, model: "opus" });
+
+  const plain = fake([done(findings, 2)]);
+  rmSync(join(dir, "claude"));
+  symlinkSync(plain.command, join(dir, "claude"));
+  await promisify(execFile)(process.execPath, [join(import.meta.dirname, "../src/main.ts")], { timeout: 30_000, env: { ...env, RB_OUT: join(dir, "off", "findings.json") } });
+  assert.equal(JSON.parse(readFileSync(join(dir, "off", "findings.json"), "utf8")).findings.length, 1);
+  assert.equal(existsSync(join(dir, "off", "merge_verdict.json")), false);
 });

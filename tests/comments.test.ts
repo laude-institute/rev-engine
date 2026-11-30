@@ -113,6 +113,19 @@ test("builds one review with line comments, a summary and the fit assessment", (
   assert.doesNotMatch(parts.body, /more finding/);
 });
 
+test("gives the reviewer's merge verdict as the merge advice when there is one", () => {
+  const fits = { verdict: "fits", summary: "", reasons: [] };
+  const high = [finding("a", 1, 1, "high"), finding("a", 2, 2, "medium")];
+  const wait = { verdict: "merge_and_fast_follow", summary: "The crash needs a file nobody writes yet." };
+  assert.equal(recommendation(high, fits, wait), "**Recommendation: merge and fast-follow.** The crash needs a file nobody writes yet.");
+  assert.equal(recommendation([finding("a", 1, 1, "low")], null, { verdict: "fix_then_merge", summary: "The stored format cannot be changed later." }), "**Recommendation: fix, then merge.** The stored format cannot be changed later.");
+  assert.equal(recommendation(high, null, { verdict: "merge", summary: "Both are optional." }), "**Recommendation: merge.** Both are optional.");
+  assert.match(recommendation(high, null, { verdict: "hold", summary: "x" }), /Recommendation: fix, then merge\.\*\* 1 high severity finding should be fixed first\./);
+  // A question about whether the change belongs still comes first.
+  assert.match(recommendation(high, { ...fits, verdict: "does_not_fit" }, wait), /needs a maintainer's decision\.\*\* The change may not belong in the project, and 1 high severity finding should be fixed in any case\.$/);
+  assert.match(buildReview({ ...base, findings: [finding("src/a.ts", 11, 12)], mergeVerdict: wait }).body, /^### Automated review\n\n\*\*Recommendation: merge and fast-follow\.\*\* The crash needs a file nobody writes yet\.\n\nReviewed commit/);
+});
+
 test("gives merge advice from the findings and the fit assessment", () => {
   const fits = { verdict: "fits", summary: "", reasons: [] };
   assert.match(recommendation([], null), /^\*\*Recommendation: merge\.\*\* The review found nothing of medium or high severity\.$/);

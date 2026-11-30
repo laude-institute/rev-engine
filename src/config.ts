@@ -63,8 +63,12 @@ export interface Config {
   fitModel: string | null;
   /** The model that writes fixes for the final findings, or null to write none. */
   fixModel: string | null;
+  /** A model that says whether the change can be merged with the review's findings. Null for none. */
+  mergeVerdictModel: string | null;
   /** Where the fit assessment is written. */
   fitOutPath: string;
+  /** Where the merge verdict is written. */
+  mergeVerdictOutPath: string;
   /** When set, the findings are also written here with their severity, title and detail kept apart. */
   detailsOutPath: string | null;
   /** When set, every model conversation of the run is written here, for replaying the review offline. */
@@ -147,6 +151,7 @@ export function loadConfig(env: Env): Config {
   const followUpModel = env.RB_CONFIG_FOLLOW_UP?.trim() || null;
   const fitModel = env.RB_CONFIG_FIT?.trim() || null;
   const fixModel = env.RB_CONFIG_FIXES?.trim() || null;
+  const mergeVerdictModel = env.RB_CONFIG_MERGE_VERDICT?.trim() || null;
   const effort = env.RB_CONFIG_EFFORT?.trim() || null;
   const transcriptOutPath = env.RB_TRANSCRIPT_OUT?.trim() || null;
   const claudeLogin = engine === "claude-code" ? claudeLoginOf(env) : null;
@@ -189,7 +194,9 @@ export function loadConfig(env: Env): Config {
     minSeverity,
     fitModel,
     fixModel,
+    mergeVerdictModel,
     fitOutPath: join(dirname(outPath), "fit.json"),
+    mergeVerdictOutPath: join(dirname(outPath), "merge_verdict.json"),
     detailsOutPath: env.RB_DETAILS_OUT?.trim() || null,
     transcriptOutPath,
     contextOutPath: env.RB_CONTEXT_OUT?.trim() || null,
@@ -217,6 +224,7 @@ export function describeSettings(config: Config): string {
     `min_severity=${config.minSeverity}`,
     `fit=${config.fitModel ?? "off"}`,
     `fixes=${config.fixModel ?? "off"}`,
+    `merge_verdict=${config.mergeVerdictModel ?? "off"}`,
     `effort=${config.effort ?? "default"}`,
     `mode=${config.mode}`,
     `max_findings=${config.maxFindings}`,

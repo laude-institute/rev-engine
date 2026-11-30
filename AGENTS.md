@@ -53,6 +53,7 @@ The benchmark publishes all 219 pull requests and their expected findings. That 
 | `src/prior.ts` | Reads those earlier decisions and writes the prompt sections that carry them. |
 | `src/fixes.ts` | Optional replacement text for small fixes, written only to the details output. |
 | `src/fit.ts` | The optional assessment of whether a change belongs in the project. |
+| `src/merge-verdict.ts` | The optional verdict on whether to merge with the review's findings, fix some first, or fix them afterwards. |
 | `action.yml` | The GitHub Action that reviews a pull request when a maintainer asks. |
 | `action/` | Turns the findings file into one GitHub review and posts it, and collects the maintainer's decisions on earlier reviews (`collect.ts`, `decisions.ts`). |
 | `scripts/local.ts` | Runs the reviewer on a local checkout, without Docker or the benchmark. |

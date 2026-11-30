@@ -28,6 +28,7 @@ if (env.FIXTURE_MODE === 'fail') {
   writeFileSync(env.RB_DETAILS_OUT, JSON.stringify({ findings: env.FIXTURE_MODE === 'high' ?
     [{file:'code.txt',start_line:1,end_line:1,severity:'high',title:'Fixture',detail:'Fixture'}] : [] }));
   writeFileSync(join(out, 'fit.json'), JSON.stringify({verdict:'fits',summary:'Fixture fit result'}));
+  if (env.RB_CONFIG_MERGE_VERDICT) writeFileSync(join(out, 'merge_verdict.json'), JSON.stringify({verdict:'merge',summary:'Fixture merge verdict',blocking:[],model:env.RB_CONFIG_MERGE_VERDICT}));
 }
 `;
 
@@ -89,6 +90,7 @@ test("branch reviews an isolated commit, passes prior and effective settings, an
   assert.deepEqual(observed.prior, prior);
   assert.equal(report.meta.settings.model, "explicit");
   assert.equal(report.fit.summary, "Fixture fit result");
+  assert.equal(report.merge_verdict, null);
   assert.equal(existsSync(observed.repo), false);
   assert.equal(f.git("status", "--porcelain"), "");
   assert.equal(f.git("rev-parse", "HEAD"), f.head);
@@ -302,6 +304,18 @@ test("branch defaults use the selected remote and refuse reviewing the base itse
   const remote = f.cli(["branch", "--repo", f.repo, "--dry-run"]);
   assert.equal(remote.status, 0, remote.stderr);
   assert.equal(JSON.parse(remote.stdout).meta.base, f.head);
+});
+
+test("the merge verdict flag asks for a verdict, and the report carries it", t => {
+  const f = fixture(t);
+  const json = f.cli(["branch", "--repo", f.repo, "--base", "main", "--merge-verdict", "judge", "--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.meta.settings.merge_verdict, "judge");
+  assert.deepEqual(report.merge_verdict, { verdict: "merge", summary: "Fixture merge verdict", blocking: [], model: "judge" });
+  const text = f.cli(["branch", "--repo", f.repo, "--base", "main", "--merge-verdict", "judge"]);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /Merge verdict: merge\. Fixture merge verdict\n/);
 });
 
 test("swarm settings are accepted from both flags and the environment", t => {

@@ -117,7 +117,7 @@ test("the claude-code engine takes a Claude Code login and Claude models only", 
   const { RB_CONFIG_MODEL: _model, ...noModel } = CLAUDE;
   assert.throws(() => loadConfig(noModel), /needs RB_CONFIG_MODEL set to a Claude model/);
   assert.throws(() => loadConfig({ ...CLAUDE, RB_CONFIG_MODEL: "opus,openai/gpt-6-luna" }), /Claude models only, not openai\/gpt-6-luna/);
-  for (const name of ["RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES"]) {
+  for (const name of ["RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES", "RB_CONFIG_MERGE_VERDICT"]) {
     assert.throws(() => loadConfig({ ...CLAUDE, [name]: "vendor/other" }), /Claude models only, not vendor\/other/, name);
   }
   assert.throws(() => loadConfig({ ...CLAUDE, RB_CONFIG_EFFORT: "minimal" }), /RB_CONFIG_EFFORT to be one of low, medium, high, xhigh, max/);
@@ -165,9 +165,19 @@ test("fixes are written only when a model is named for them", () => {
   assert.equal(loadConfig({ ...BASE, RB_CONFIG_FIXES: " vendor/fixer " }).fixModel, "vendor/fixer");
 });
 
+test("a merge verdict is asked for only when a model is named for it", () => {
+  const off = loadConfig(BASE);
+  assert.equal(off.mergeVerdictModel, null);
+  assert.ok(describeSettings(off).includes("fixes=off merge_verdict=off"));
+  const on = loadConfig({ ...BASE, RB_CONFIG_MERGE_VERDICT: " vendor/judge " });
+  assert.equal(on.mergeVerdictModel, "vendor/judge");
+  assert.equal(on.mergeVerdictOutPath, "/work/out/merge_verdict.json");
+  assert.ok(describeSettings(on).includes("merge_verdict=vendor/judge"));
+});
+
 test("Claude Code rejects incompatible bare model names in every pass", () => {
   const env = { ...BASE, RB_CONFIG_ENGINE: "claude-code", RB_CONFIG_MODEL: "opus", CLAUDE_CODE_OAUTH_TOKEN: "token" };
-  for (const name of ["RB_CONFIG_MODEL", "RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES"]) {
+  for (const name of ["RB_CONFIG_MODEL", "RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES", "RB_CONFIG_MERGE_VERDICT"]) {
     assert.throws(() => loadConfig({ ...env, [name]: "gpt-6-luna" }), /Claude models only/, name);
   }
   for (const model of ["opus", "sonnet", "haiku", "default", "best", "fable", "opusplan", "opus[1m]", "claude-sonnet-4-6", "anthropic/claude-opus-5.5"]) {

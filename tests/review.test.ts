@@ -217,3 +217,67 @@ test("fix suggestions do not start inside the submission-only window", async () 
   assert.equal(outcome.fixes, undefined);
   assert.ok(logs.includes("fixes skipped: too little time is left"));
 });
+
+/** A model that answers each pass by the tool it is asked to submit with, and records the passes. */
+function passes(answers: Record<string, unknown>): { chat: Chat; calls: string[] } {
+  const calls: string[] = [];
+  const chat: Chat = async (request) => {
+    const name = request.tools.at(-1)!.function.name;
+    calls.push(name);
+    const args = answers[name];
+    if (args === undefined) throw new Error(`no answer for ${name}`);
+    return { role: "assistant", tool_calls: [{ id: name, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+  };
+  return { chat, calls };
+}
+
+const UNUSED = { file: "a.ts", start_line: 2, end_line: 2, severity: "low", kind: "maintainability", title: "Unused", detail: "b is never read." };
+
+test("the merge verdict weighs the final findings beside the fixes and the fit assessment, and changes none", async () => {
+  const { chat, calls } = passes({
+    submit_review: { findings: [UNUSED] },
+    submit_fixes: { fixes: [] },
+    submit_fit: { verdict: "fits", summary: "Fits.", reasons: [] },
+    submit_merge_verdict: { verdict: "fix_then_merge", summary: "The export is part of the public interface.", blocking: ["F1"] },
+  });
+  const logs: string[] = [];
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_FIXES: "test/fix", RB_CONFIG_FIT: "test/fit", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_TIME_BUDGET: "600" }), chat, (line) => logs.push(line));
+  assert.deepEqual([...calls].sort(), ["submit_fit", "submit_fixes", "submit_merge_verdict", "submit_review"]);
+  assert.deepEqual(outcome.mergeVerdict, { verdict: "fix_then_merge", summary: "The export is part of the public interface.", blocking: [0], model: "test/judge" });
+  assert.equal(outcome.findings.length, 1);
+  assert.equal(outcome.ranked[0]?.title, "Unused");
+  assert.equal(outcome.fit?.verdict, "fits");
+  assert.ok(logs.includes("merge verdict (test/judge): fix_then_merge"));
+  assert.ok(outcome.context.readers.some((reader) => reader.caller === "merge verdict (test/judge)"));
+});
+
+test("a review with no findings asks for no merge verdict", async () => {
+  const { chat, calls } = passes({ submit_review: { findings: [] } });
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_RETRY_EMPTY: "off" }), chat, () => {});
+  assert.deepEqual(calls, ["submit_review"]);
+  assert.equal(outcome.mergeVerdict, undefined);
+});
+
+test("a merge verdict that fails or is unusable leaves the review as it was", async () => {
+  const failing = passes({ submit_review: { findings: [UNUSED] } });
+  const logs: string[] = [];
+  const failed = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge" }), failing.chat, (line) => logs.push(line));
+  assert.equal(failed.findings.length, 1);
+  assert.equal(failed.mergeVerdict, undefined);
+  assert.ok(logs.some((line) => line.startsWith("merge verdict (test/judge) failed: ")));
+
+  const unusable = passes({ submit_review: { findings: [UNUSED] }, submit_merge_verdict: { verdict: "fix_then_merge", summary: "Something else is wrong.", blocking: ["F7"] } });
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge" }), unusable.chat, (line) => logs.push(line));
+  assert.equal(outcome.findings.length, 1);
+  assert.equal(outcome.mergeVerdict, undefined);
+  assert.ok(logs.includes("merge verdict (test/judge): the submission had no usable verdict"));
+});
+
+test("the merge verdict is skipped when too little time is left", async () => {
+  const { chat, calls } = passes({ submit_review: { findings: [UNUSED] } });
+  const logs: string[] = [];
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_TIME_BUDGET: "120" }), chat, (line) => logs.push(line));
+  assert.deepEqual(calls, ["submit_review"]);
+  assert.equal(outcome.mergeVerdict, undefined);
+  assert.ok(logs.includes("merge verdict skipped: too little time is left"));
+});
