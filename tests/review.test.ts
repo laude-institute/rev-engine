@@ -238,16 +238,16 @@ test("the merge verdict weighs the final findings beside the fixes and the fit a
     submit_review: { findings: [UNUSED] },
     submit_fixes: { fixes: [] },
     submit_fit: { verdict: "fits", summary: "Fits.", reasons: [] },
-    submit_merge_verdict: { verdict: "fix_then_merge", summary: "The export is part of the public interface.", blocking: ["F1"] },
+    submit_merge_verdict: { verdict: "fix_first", summary: "The export is part of the public interface.", blocking: ["F1"] },
   });
   const logs: string[] = [];
   const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_FIXES: "test/fix", RB_CONFIG_FIT: "test/fit", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_TIME_BUDGET: "600" }), chat, (line) => logs.push(line));
   assert.deepEqual([...calls].sort(), ["submit_fit", "submit_fixes", "submit_merge_verdict", "submit_review"]);
-  assert.deepEqual(outcome.mergeVerdict, { verdict: "fix_then_merge", summary: "The export is part of the public interface.", blocking: [0], model: "test/judge" });
+  assert.deepEqual(outcome.mergeVerdict, { verdict: "fix_first", summary: "The export is part of the public interface.", blocking: [0], model: "test/judge" });
   assert.equal(outcome.findings.length, 1);
   assert.equal(outcome.ranked[0]?.title, "Unused");
   assert.equal(outcome.fit?.verdict, "fits");
-  assert.ok(logs.includes("merge verdict (test/judge): fix_then_merge"));
+  assert.ok(logs.includes("merge verdict (test/judge): fix_first"));
   assert.ok(outcome.context.readers.some((reader) => reader.caller === "merge verdict (test/judge)"));
 });
 
@@ -266,7 +266,7 @@ test("a merge verdict that fails or is unusable leaves the review as it was", as
   assert.equal(failed.mergeVerdict, undefined);
   assert.ok(logs.some((line) => line.startsWith("merge verdict (test/judge) failed: ")));
 
-  const unusable = passes({ submit_review: { findings: [UNUSED] }, submit_merge_verdict: { verdict: "fix_then_merge", summary: "Something else is wrong.", blocking: ["F7"] } });
+  const unusable = passes({ submit_review: { findings: [UNUSED] }, submit_merge_verdict: { verdict: "fix_first", summary: "Something else is wrong.", blocking: ["F7"] } });
   const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge" }), unusable.chat, (line) => logs.push(line));
   assert.equal(outcome.findings.length, 1);
   assert.equal(outcome.mergeVerdict, undefined);

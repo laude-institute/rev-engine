@@ -16,13 +16,14 @@ import {
 import type { ToolDefinition, Workspace } from "./tools.ts";
 import { priorMergeSection, type PriorDecisions } from "./prior.ts";
 
-export const MERGE_VERDICTS = ["merge", "merge_and_fast_follow", "fix_then_merge"] as const;
+export const MERGE_VERDICTS = ["ship_it", "fix_first", "not_safe"] as const;
 export type MergeVerdictName = (typeof MERGE_VERDICTS)[number];
 
 export interface MergeVerdict {
   verdict: MergeVerdictName;
-  summary: string;
-  /** For fix_then_merge, the findings to fix first, as positions in the findings list starting at 0. */
+  /** For any verdict but ship_it, what has to be fixed and what goes wrong otherwise. */
+  summary?: string;
+  /** The findings to fix before the merge, as positions in the findings list starting at 0. Empty for ship_it. */
   blocking: number[];
   model: string;
 }
@@ -32,7 +33,7 @@ const MAX_MERGE_VERDICT_TURNS = 15;
 const MAX_SUMMARY_CHARS = 600;
 const MAX_DETAIL_CHARS = 1_500;
 
-export const MERGE_VERDICT_SYSTEM = `You are the maintainer who decides whether one pull request can be merged now. A review of its code is finished, and you are given its findings. You are not looking for more problems. Your question is what to do about the ones that were found: merge, merge and fix them afterwards, or fix some of them first.
+export const MERGE_VERDICT_SYSTEM = `You are the maintainer who decides whether one pull request can be merged now. A review of its code is finished, and you are given its findings. You are not looking for more problems. Your question is whether any of the ones that were found has to be fixed before the merge.
 
 ${UNTRUSTED}
 
@@ -41,29 +42,31 @@ A careful review of any change of some size finds something, and so does a revie
 A finding has to be fixed before the merge when it is right and at least one of these holds:
 - The change does not do what its title and description say it is for, in a case that occurs in ordinary use.
 - The change breaks something that worked before it.
-- The problem can lose or corrupt data, expose what must stay private, or let someone do what they are not allowed to.
+- The problem gives a wrong result, loses or corrupts data, crashes, exposes what must stay private, or lets someone do what they are not allowed to, on a path that people will take.
 - The problem is costly to correct once merged: a migration, a stored format, a public interface, or anything else that others will build on or that cannot be taken back.
 - The project's own rules say that a change like this must not merge without it.
 
-A finding can wait for a follow-up when it is right and worth fixing, but merging with it leaves the project no worse off than it was before the change. Examples are a rare case of the new behavior, a gap in the tests, documentation that lags behind the code, and code that is harder to maintain than it could be.
+Every other finding is optional for the merge, however right it is: a rare case of the new behavior, a gap in the tests, documentation that lags behind the code, code that is harder to maintain than it could be. Merging with it leaves the project no worse off than it was before the change, and the author can take it up afterwards or leave it.
 
 How to work
 
 1. Read the title and description to learn what the change is for.
 2. Go through the findings. A severity is the reviewer's estimate of how bad the problem is when it occurs, not a decision about the merge. The findings were checked once, and some can still be wrong.
-3. Before you hold the merge for a finding, read the code it names with read_file, and the code around it, and make sure the problem is there and has the consequence the finding claims. Do not hold the merge for a finding you could not confirm. A finding that can wait either way needs no reading.
+3. Before you hold the merge for a finding, read the code it names with read_file, and the code around it, and make sure the problem is there and has the consequence the finding claims. Do not hold the merge for a finding you could not confirm. An optional finding needs no reading.
 
 Verdicts
 
-- fix_then_merge: at least one finding has to be fixed first. Name each of them in blocking, and no others.
-- merge_and_fast_follow: nothing has to be fixed first, and at least one finding should be fixed soon after the merge.
-- merge: nothing has to be fixed first and nothing needs a follow-up. What was found, if anything, is for the author to take or leave.
+- ship_it: no finding has to be fixed first. The change can merge as it is.
+- fix_first: the change is sound, and at least one finding has to be fixed before it merges.
+- not_safe: merging it as it is does harm on the normal path: the build or the main flow breaks, or data or security is at risk for everyone who uses it.
+
+For fix_first and not_safe, name in blocking each finding that has to be fixed, and no others.
 
 Rules for your answer
 
 Judge by the findings you were given. Do not add a problem of your own, and do not hold the merge for anything that is not in the list. Whether the change belongs in the project at all is not your question either.
 
-People skim the review, so the summary is two short sentences at most: the decision's main reason, and nothing the reader does not need to act on it. For fix_then_merge, say what has to be fixed and what goes wrong otherwise. For merge_and_fast_follow, say why what was found can wait. Do not go through the findings one by one; the reader has the list below your answer. Describe a problem in plain words; the ids F1, F2 and so on mean nothing to the reader, so do not use them in the summary.
+For fix_first and not_safe, give a summary of two short sentences at most: what has to be fixed and what goes wrong otherwise. Describe a problem in plain words; the ids F1, F2 and so on mean nothing to the reader, so do not use them there. For ship_it, give no summary.
 
 When you have decided, call submit_merge_verdict.`;
 
@@ -75,13 +78,13 @@ export const submitMergeVerdict: ToolDefinition = {
     parameters: {
       type: "object",
       additionalProperties: false,
-      required: ["verdict", "summary", "blocking"],
+      required: ["verdict", "blocking"],
       properties: {
         verdict: { type: "string", enum: [...MERGE_VERDICTS] },
-        summary: { type: "string", description: "The main reason for the verdict, in two short sentences at most that a maintainer skimming the review can take in at once. No list of the findings, and no finding ids." },
+        summary: { type: "string", description: "For fix_first and not_safe: what has to be fixed and what goes wrong otherwise, in two short sentences at most, with no finding ids. Leave it out for ship_it." },
         blocking: {
           type: "array",
-          description: "For fix_then_merge: the ids of the findings that have to be fixed before the merge, such as F2. Empty for the other verdicts.",
+          description: "For fix_first and not_safe: the ids of the findings that have to be fixed before the merge, such as F2. Empty for ship_it.",
           items: { type: "string" },
         },
       },
@@ -119,16 +122,15 @@ export function mergeVerdictPrompt(pr: PullRequestInfo, changed: ChangedLines, d
 /** Checks what the model submitted. Null when it holds no usable verdict, or holds the merge for no finding of the list. */
 export function parseMergeVerdict(submission: Record<string, unknown>, findings: number, model: string): MergeVerdict | null {
   const verdict = MERGE_VERDICTS.find((known) => known === submission.verdict);
+  if (!verdict) return null;
+  if (verdict === "ship_it") return { verdict, blocking: [], model };
   const summary = typeof submission.summary === "string" ? submission.summary.trim().slice(0, MAX_SUMMARY_CHARS) : "";
-  if (!verdict || !summary) return null;
   const blocking = new Set<number>();
-  if (verdict === "fix_then_merge") {
-    for (const id of Array.isArray(submission.blocking) ? submission.blocking : []) {
-      const index = typeof id === "string" && /^F\d+$/.test(id.trim()) ? Number(id.trim().slice(1)) - 1 : -1;
-      if (index >= 0 && index < findings) blocking.add(index);
-    }
-    if (!blocking.size) return null;
+  for (const id of Array.isArray(submission.blocking) ? submission.blocking : []) {
+    const index = typeof id === "string" && /^F\d+$/.test(id.trim()) ? Number(id.trim().slice(1)) - 1 : -1;
+    if (index >= 0 && index < findings) blocking.add(index);
   }
+  if (!summary || !blocking.size) return null;
   return { verdict, summary, blocking: [...blocking].sort((a, b) => a - b), model };
 }
 

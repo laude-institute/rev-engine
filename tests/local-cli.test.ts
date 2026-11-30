@@ -28,7 +28,7 @@ if (env.FIXTURE_MODE === 'fail') {
   writeFileSync(env.RB_DETAILS_OUT, JSON.stringify({ findings: env.FIXTURE_MODE === 'high' ?
     [{file:'code.txt',start_line:1,end_line:1,severity:'high',title:'Fixture',detail:'Fixture'}] : [] }));
   writeFileSync(join(out, 'fit.json'), JSON.stringify({verdict:'fits',summary:'Fixture fit result'}));
-  if (env.RB_CONFIG_MERGE_VERDICT) writeFileSync(join(out, 'merge_verdict.json'), JSON.stringify({verdict:'merge',summary:'Fixture merge verdict',blocking:[],model:env.RB_CONFIG_MERGE_VERDICT}));
+  if (env.RB_CONFIG_MERGE_VERDICT) writeFileSync(join(out, 'merge_verdict.json'), JSON.stringify({verdict:'fix_first',summary:'Fixture merge verdict',blocking:[0],model:env.RB_CONFIG_MERGE_VERDICT}));
 }
 `;
 
@@ -312,10 +312,10 @@ test("the merge verdict flag asks for a verdict, and the report carries it", t =
   assert.equal(json.status, 0, json.stderr);
   const report = JSON.parse(json.stdout);
   assert.equal(report.meta.settings.merge_verdict, "judge");
-  assert.deepEqual(report.merge_verdict, { verdict: "merge", summary: "Fixture merge verdict", blocking: [], model: "judge" });
+  assert.deepEqual(report.merge_verdict, { verdict: "fix_first", summary: "Fixture merge verdict", blocking: [0], model: "judge" });
   const text = f.cli(["branch", "--repo", f.repo, "--base", "main", "--merge-verdict", "judge"]);
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /Merge verdict: merge\. Fixture merge verdict\n/);
+  assert.match(text.stdout, /Merge verdict: fix_first\. Fixture merge verdict\n/);
 });
 
 test("swarm settings are accepted from both flags and the environment", t => {

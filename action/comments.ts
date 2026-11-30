@@ -25,7 +25,7 @@ export interface Fit {
 
 export interface MergeVerdict {
   verdict: string;
-  summary: string;
+  summary?: string;
 }
 
 /** A review comment in the form the GitHub API takes. */
@@ -232,9 +232,9 @@ const FIT_QUESTION: Record<string, string> = {
 };
 
 const MERGE_ADVICE: Record<string, string> = {
-  merge: "merge",
-  merge_and_fast_follow: "merge and fast-follow",
-  fix_then_merge: "fix, then merge",
+  ship_it: "ship it",
+  fix_first: "fix first",
+  not_safe: "not safe to merge",
 };
 
 /**
@@ -255,7 +255,7 @@ export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdic
       advice = `**Recommendation: needs a maintainer's decision.** ${why}${high ? `, and ${count(high, "high severity finding")} should be fixed in any case` : ""}.`;
     }
   } else if (mergeVerdict && MERGE_ADVICE[mergeVerdict.verdict]) {
-    advice = `**Recommendation: ${MERGE_ADVICE[mergeVerdict.verdict]}.** ${mergeVerdict.summary.trim()}`;
+    advice = `**Recommendation: ${MERGE_ADVICE[mergeVerdict.verdict]}.** ${mergeVerdict.summary?.trim() || "Nothing the review found has to be fixed first."}`;
   } else if (high) {
     advice = `**Recommendation: fix, then merge.** ${count(high, "high severity finding")} should be fixed first.`;
   } else if (medium) {

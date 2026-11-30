@@ -199,7 +199,6 @@ export function parseCase(value: unknown, name: string): EvalCase {
 export interface RunResult {
   findings: Finding[];
   fit: string | null;
-  mergeVerdict?: string | null;
   costUsd: number | null;
   seconds: number;
   matches: Record<string, number[]>;
@@ -229,7 +228,7 @@ export function withEarlierDecisions(evalCase: EvalCase): EvalCase {
 
 /** The label of the merge advice the action would show, such as "fix, then merge". */
 export function adviceLabel(run: RunResult): string {
-  const text = recommendation(run.findings, run.fit ? { verdict: run.fit, summary: "", reasons: [] } : null, run.mergeVerdict ? { verdict: run.mergeVerdict, summary: "" } : null);
+  const text = recommendation(run.findings, run.fit ? { verdict: run.fit, summary: "", reasons: [] } : null);
   return /Recommendation: (.+?)\.\*\*/.exec(text)?.[1] ?? "";
 }
 

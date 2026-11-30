@@ -34,12 +34,10 @@ interface Options {
   judge: string;
   jobs: number;
   scoreOnly: boolean;
-  /** Score the reviewer's merge verdict in place of the plain rules' advice. */
-  mergeVerdict: boolean;
 }
 
 function parseArguments(argv: string[]): Options {
-  const options: Options = { name: "", runs: 3, cases: [], model: "anthropic/claude-opus-5.5", judge: "anthropic/claude-sonnet-5", jobs: 3, scoreOnly: false, noPrior: false, mergeVerdict: false };
+  const options: Options = { name: "", runs: 3, cases: [], model: "anthropic/claude-opus-5.5", judge: "anthropic/claude-sonnet-5", jobs: 3, scoreOnly: false, noPrior: false };
   for (let at = 0; at < argv.length; at += 1) {
     const flag = argv[at]!;
     const value = (): string => argv[++at] ?? "";
@@ -55,7 +53,6 @@ function parseArguments(argv: string[]): Options {
     else if (flag === "--jobs") options.jobs = Number(value());
     else if (flag === "--score-only") options.scoreOnly = true;
     else if (flag === "--no-prior") options.noPrior = true;
-    else if (flag === "--merge-verdict") options.mergeVerdict = true;
     else if (!flag.startsWith("-") && !options.name) options.name = flag;
     else throw new Error(`unknown argument ${flag}`);
   }
@@ -119,7 +116,7 @@ async function review(evalCase: EvalCase, directory: string, out: string, option
     ...(Object.keys(endpoint.extraBody).length ? { RB_MODEL_EXTRA_BODY: JSON.stringify(endpoint.extraBody) } : {}),
     ...(Object.keys(endpoint.extraBodyByModel).length ? { RB_MODEL_EXTRA_BODY_BY_MODEL: JSON.stringify(endpoint.extraBodyByModel) } : {}),
     RB_NWO: evalCase.repo, RB_PR_NUMBER: String(evalCase.pr), RB_BASE: evalCase.base, RB_HEAD: evalCase.head,
-    RB_CONFIG_MODEL: options.model, RB_CONFIG_FIT: options.model, ...(options.mergeVerdict ? { RB_CONFIG_MERGE_VERDICT: options.model } : {}), RB_DETAILS_OUT: "/work/out/details.json", RB_CONTEXT_OUT: "/work/out/context.json",
+    RB_CONFIG_MODEL: options.model, RB_CONFIG_FIT: options.model, RB_DETAILS_OUT: "/work/out/details.json", RB_CONTEXT_OUT: "/work/out/context.json",
     RB_REPO: "/work/repo", RB_DIFF: "/work/pr/diff.patch", RB_PR_JSON: "/work/pr/pr.json", RB_PRIOR_JSON: "/work/pr/prior.json", RB_OUT: "/work/out/findings.json", RB_ATTEMPT: "1",
   };
   const args = [
@@ -193,9 +190,8 @@ async function readRun(evalCase: EvalCase, out: string, chat: Chat, judge: strin
     const output = JSON.parse(await readFile(join(out, "findings.json"), "utf8")) as { usage?: { cost_usd?: number | null; time_in_ms?: number } };
     const details = JSON.parse(await readFile(join(out, "details.json"), "utf8")) as { findings: Finding[]; decided?: unknown[] };
     const fit = await readFile(join(out, "fit.json"), "utf8").then((text) => (JSON.parse(text) as { verdict: string }).verdict, () => null);
-    const mergeVerdict = await readFile(join(out, "merge_verdict.json"), "utf8").then((text) => (JSON.parse(text) as { verdict: string }).verdict, () => null);
     const run = {
-      ...empty, findings: details.findings, fit, mergeVerdict, costUsd: output.usage?.cost_usd ?? null, seconds: Math.round((output.usage?.time_in_ms ?? 0) / 1000),
+      ...empty, findings: details.findings, fit, costUsd: output.usage?.cost_usd ?? null, seconds: Math.round((output.usage?.time_in_ms ?? 0) / 1000),
       decided: Array.isArray(details.decided) ? details.decided.length : 0,
     };
     return { ...run, matches: await match(evalCase, details.findings, chat, judge) };

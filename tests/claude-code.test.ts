@@ -699,7 +699,7 @@ test("the entry point writes the merge verdict beside the findings file, and non
     RB_REPO: dir, RB_DIFF: join(dir, "diff.patch"), RB_PR_JSON: join(dir, "missing.json"),
     RB_CONFIG_ENGINE: "claude-code", RB_CONFIG_MODEL: "opus", CLAUDE_CODE_OAUTH_TOKEN: "fixture-only", RB_CONFIG_SECOND_LOOK: "off", RB_CONFIG_VERIFY: "off", RB_CONFIG_RETRY_EMPTY: "off",
   };
-  const verdict = { verdict: "merge_and_fast_follow", summary: "The wrong value is only read by a debug command.", blocking: [] };
+  const verdict = { verdict: "ship_it", blocking: [] };
   const claude = fake([done(findings, 2), { result: { type: "result", subtype: "success", num_turns: 2, structured_output: verdict } }]);
   symlinkSync(claude.command, join(dir, "claude"));
   await promisify(execFile)(process.execPath, [join(import.meta.dirname, "../src/main.ts")], { timeout: 30_000, env: { ...env, RB_OUT: join(dir, "on", "findings.json"), RB_CONFIG_MERGE_VERDICT: "opus" } });

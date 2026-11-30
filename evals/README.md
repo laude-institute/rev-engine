@@ -108,7 +108,6 @@ It writes `runs/reviewbench/<name>/` with a `golden/` folder, a `manifest.json`,
 npm run eval -- <run-name>                     # every case, three reviews each
 npm run eval -- <run-name> --runs 1 --case headlong-167
 npm run eval -- <run-name> --score-only        # score again without reviewing
-npm run eval -- <run-name> --merge-verdict     # score the model's merge verdict, not the plain rules
 ```
 
 Each case is reviewed several times because the same model gives different reviews from run to run. The report says how often each labeled finding was reported, such as 2 of 3, and how often its kind and severity were as expected.

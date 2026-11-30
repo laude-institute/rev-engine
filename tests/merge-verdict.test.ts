@@ -9,23 +9,23 @@ const finding = (title: string, severity = "medium", detail = "Detail."): Candid
   ({ id: title, seat: "s1", file: "src/a.ts", startLine: 3, endLine: 5, severity, kind: "defect", title, detail, confidence: 0.8 }) as Candidate;
 
 test("accepts a well-formed merge verdict and gives the blocking findings as positions", () => {
-  assert.deepEqual(parseMergeVerdict({ verdict: "fix_then_merge", summary: " The check is inverted. ", blocking: ["F3", "F1", "F3", "F9", "c1", 2] }, 3, "vendor/model"), {
-    verdict: "fix_then_merge", summary: "The check is inverted.", blocking: [0, 2], model: "vendor/model",
+  assert.deepEqual(parseMergeVerdict({ verdict: "fix_first", summary: " The check is inverted. ", blocking: ["F3", "F1", "F3", "F9", "c1", 2] }, 3, "vendor/model"), {
+    verdict: "fix_first", summary: "The check is inverted.", blocking: [0, 2], model: "vendor/model",
   });
-  assert.deepEqual(parseMergeVerdict({ verdict: "merge", summary: "Nothing to do.", blocking: [] }, 1, "m"), { verdict: "merge", summary: "Nothing to do.", blocking: [], model: "m" });
+  assert.deepEqual(parseMergeVerdict({ verdict: "not_safe", summary: "The migration fails on deploy.", blocking: ["F1"] }, 1, "m"), { verdict: "not_safe", summary: "The migration fails on deploy.", blocking: [0], model: "m" });
 });
 
-test("only a fix_then_merge names blocking findings", () => {
-  assert.deepEqual(parseMergeVerdict({ verdict: "merge_and_fast_follow", summary: "It can wait.", blocking: ["F1"] }, 2, "m")?.blocking, []);
-  assert.deepEqual(parseMergeVerdict({ verdict: "merge_and_fast_follow", summary: "It can wait." }, 2, "m")?.blocking, []);
+test("a ship_it holds the merge for nothing and gives no summary", () => {
+  assert.deepEqual(parseMergeVerdict({ verdict: "ship_it", blocking: [] }, 2, "m"), { verdict: "ship_it", blocking: [], model: "m" });
+  assert.deepEqual(parseMergeVerdict({ verdict: "ship_it", summary: "All optional.", blocking: ["F1"] }, 2, "m"), { verdict: "ship_it", blocking: [], model: "m" });
 });
 
-test("rejects a verdict that is unknown, has no summary, or holds the merge for no finding of the list", () => {
+test("rejects a verdict that is unknown, or holds the merge without a summary or a finding of the list", () => {
   assert.equal(parseMergeVerdict({ verdict: "hold", summary: "x", blocking: [] }, 1, "m"), null);
-  assert.equal(parseMergeVerdict({ verdict: "merge", summary: "  ", blocking: [] }, 1, "m"), null);
-  assert.equal(parseMergeVerdict({ verdict: "fix_then_merge", summary: "Something is wrong.", blocking: [] }, 2, "m"), null);
-  assert.equal(parseMergeVerdict({ verdict: "fix_then_merge", summary: "Something is wrong.", blocking: ["F3"] }, 2, "m"), null);
-  assert.equal(parseMergeVerdict({ verdict: "fix_then_merge", summary: "Something is wrong." }, 2, "m"), null);
+  assert.equal(parseMergeVerdict({ verdict: "fix_first", summary: "  ", blocking: ["F1"] }, 1, "m"), null);
+  assert.equal(parseMergeVerdict({ verdict: "fix_first", summary: "Something is wrong.", blocking: [] }, 2, "m"), null);
+  assert.equal(parseMergeVerdict({ verdict: "not_safe", summary: "Something is wrong.", blocking: ["F3"] }, 2, "m"), null);
+  assert.equal(parseMergeVerdict({ verdict: "fix_first", summary: "Something is wrong." }, 2, "m"), null);
 });
 
 test("gives the merge verdict prompt the findings by id, the rules from base and the budget", () => {
