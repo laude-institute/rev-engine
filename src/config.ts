@@ -42,6 +42,8 @@ export interface Config {
   focuses: Array<string | null>;
   verifierModel: string;
   verify: VerifyMode;
+  /** Rejected findings at least this severe are checked a second time, and stay rejected only when that check rejects them too. Null for no second check. */
+  recheck: Severity | null;
   /**
    * What each reviewer does after its first submission: look again once ("on"), go
    * through the changed hunks in rounds ("sweep"), the same while asking for small
@@ -126,6 +128,9 @@ export function loadConfig(env: Env): Config {
   const verify = (env.RB_CONFIG_VERIFY?.trim() || "lenient") as VerifyMode;
   if (!["off", "lenient", "strict"].includes(verify)) throw new Error("RB_CONFIG_VERIFY must be off, lenient or strict");
 
+  const recheck = env.RB_CONFIG_RECHECK?.trim() || "off";
+  if (!["off", "high", "medium", "low"].includes(recheck)) throw new Error("RB_CONFIG_RECHECK must be off, high, medium or low");
+
   const secondLook = (env.RB_CONFIG_SECOND_LOOK?.trim() || "on") as SecondLookMode;
   if (!["on", "off", "sweep", "sweep-low", "small"].includes(secondLook)) throw new Error("RB_CONFIG_SECOND_LOOK must be on, off, sweep, sweep-low or small");
 
@@ -181,6 +186,7 @@ export function loadConfig(env: Env): Config {
     focuses,
     verifierModel,
     verify,
+    recheck: recheck === "off" ? null : recheck as Severity,
     secondLook,
     followUpModel,
     retryEmpty: retryEmpty === "on",
@@ -211,6 +217,7 @@ export function describeSettings(config: Config): string {
     `model=${config.models.map((model, index) => (config.focuses[index] ? `${model}@${config.focuses[index]}` : model)).join(",")}`,
     `verifier=${config.verifierModel}`,
     `verify=${config.verify}`,
+    ...(config.recheck ? [`recheck=${config.recheck}`] : []),
     `second_look=${config.secondLook}`,
     `follow_up=${config.followUpModel ?? "off"}`,
     `retry_empty=${config.retryEmpty ? "on" : "off"}`,

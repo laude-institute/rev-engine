@@ -98,6 +98,64 @@ test("the log names each finding verification dropped", async () => {
   assert.ok(logs.includes("verification dropped s1-02 (rejected): a.ts:1 Misnamed"), logs.join("\n"));
 });
 
+/** A reviewer that proposes the given findings, and verifiers that answer each check in turn with the given verdicts. */
+function checked(findings: unknown[], checks: Array<Array<{ id: string; verdict: string }> | Error>): { chat: Chat; asked: string[][] } {
+  const asked: string[][] = [];
+  const chat: Chat = async (request) => {
+    const verifying = request.tools.some((tool) => tool.function.name === "submit_verdicts");
+    if (!verifying) return { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "submit_review", arguments: JSON.stringify({ findings }) } }] };
+    const prompt = request.messages.map((message) => (typeof message.content === "string" ? message.content : "")).join("\n");
+    asked.push([...prompt.matchAll(/"id": "(s\d+-\d+)"/g)].map((match) => match[1]!));
+    const answer = checks[asked.length - 1];
+    if (!answer || answer instanceof Error) throw answer ?? new Error("no more checks expected");
+    return { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "submit_verdicts", arguments: JSON.stringify({ verdicts: answer }) } }] };
+  };
+  return { chat, asked };
+}
+
+test("a rejected finding that is severe enough is checked again, and stays rejected only when rejected twice", async () => {
+  const finding = (line: number, severity: string, title: string, detail: string) => ({ file: "a.ts", start_line: line, end_line: line, severity, kind: "defect", title, detail });
+  const proposed = [
+    finding(1, "medium", "Wrong value", "The constant should start at zero, as the callers count from there."),
+    finding(2, "high", "Export clashes with the module's default", "Importers that take both get the wrong binding."),
+    // A defect is never ranked low, so the small one is of another kind.
+    { ...finding(2, "low", "Unused", "b is never read."), kind: "maintainability" },
+  ];
+  const first = [{ id: "s1-01", verdict: "rejected" }, { id: "s1-02", verdict: "rejected" }, { id: "s1-03", verdict: "rejected" }];
+
+  // Without the setting, one rejection is final and the verifier is asked once.
+  const plain = checked(proposed, [first]);
+  assert.equal((await review(configFor(), plain.chat, () => {})).findings.length, 0);
+  assert.equal(plain.asked.length, 1);
+
+  // With it, the second check sees only the rejected findings of medium severity or above, and overturns one.
+  const twice = checked(proposed, [first, [{ id: "s1-01", verdict: "confirmed" }, { id: "s1-02", verdict: "rejected" }, { id: "s1-03", verdict: "confirmed" }]]);
+  const logs: string[] = [];
+  const outcome = await review(configFor({ RB_CONFIG_RECHECK: "medium" }), twice.chat, (message) => logs.push(message));
+  assert.deepEqual(twice.asked.map((ids) => [...new Set(ids)].sort()), [["s1-01", "s1-02", "s1-03"], ["s1-01", "s1-02"]]);
+  assert.equal(outcome.findings.length, 1);
+  assert.match(outcome.findings[0]!.message, /Wrong value/);
+  assert.ok(logs.includes("recheck kept 1 of 2 rejected finding(s): s1-01 (confirmed)"), logs.join("\n"));
+  assert.ok(logs.includes("verification kept 1 of 3 finding(s)"), logs.join("\n"));
+  assert.ok(logs.some((line) => line.startsWith("verification dropped s1-02 (rejected)")), "what both checks rejected is dropped as before");
+
+  // Nothing rejected at that severity: no second check.
+  const none = checked(proposed, [[{ id: "s1-01", verdict: "confirmed" }, { id: "s1-02", verdict: "confirmed" }, { id: "s1-03", verdict: "rejected" }]]);
+  assert.equal((await review(configFor({ RB_CONFIG_RECHECK: "medium" }), none.chat, () => {})).findings.length, 2);
+  assert.equal(none.asked.length, 1);
+});
+
+test("a second check that fails leaves the first verdicts as they are", async () => {
+  const proposed = [{ file: "a.ts", start_line: 1, end_line: 1, severity: "high", kind: "defect", title: "Wrong value", detail: "a is 1." }, { file: "a.ts", start_line: 2, end_line: 2, severity: "low", kind: "maintainability", title: "Unused", detail: "b is never read." }];
+  const first = [{ id: "s1-01", verdict: "rejected" }, { id: "s1-02", verdict: "confirmed" }];
+  const failing = checked(proposed, [first, new Error("the model is away")]);
+  const logs: string[] = [];
+  const outcome = await review(configFor({ RB_CONFIG_RECHECK: "high" }), failing.chat, (message) => logs.push(message));
+  assert.equal(outcome.findings.length, 1);
+  assert.equal(outcome.verified, true);
+  assert.ok(logs.some((line) => line.startsWith("recheck failed, keeping the first verdicts: ")), logs.join("\n"));
+});
+
 test("the naive baseline makes one call with no tools but the submit tool", async () => {
   const finding = { file: "a.ts", start_line: 2, end_line: 2, severity: "low", kind: "maintainability", title: "Unused", detail: "b is never read." };
   const requests: Array<{ tools: number }> = [];
