@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildReview, decodeFindings, encodeFindings, MARKER, parseHunks, type Finding, type Severity } from "../action/comments.ts";
 import {
-  buildRecheckReview, checkIncrement, isTestFile, judge, latestFullReview, LINE_CAPS, parseNumstat, readBaseReview, recheckBase, recheckMarker,
-  skippedComment, type FixCheck, type PriorFinding, type ReviewRecord,
+  buildRecheckReview, checkIncrement, isTestFile, judge, latestFullReview, LINE_CAPS, MAX_OUTSIDE_FILES, parseNumstat, readBaseReview, recheckBase, recheckMarker,
+  skippedComment, unrelatedFiles, type FixCheck, type PriorFinding, type ReviewRecord, type ScopeCheck,
 } from "../action/recheck.ts";
-import { parseFixChecks } from "../src/recheck.ts";
+import { parseFixChecks, parseScopeChecks } from "../src/recheck.ts";
 
 const finding = (file: string, severity: Severity, title = "A problem", detail = "Why it is one."): Finding =>
   ({ file, start_line: 10, end_line: 12, severity, title, detail });
@@ -80,22 +80,28 @@ test("recognises test files", () => {
 test("the size limit counts lines outside tests and depends on what the full review recommended", () => {
   const code = (lines: number) => [{ path: "a.ts", added: lines, deleted: 0 }];
   const withTests = (lines: number) => [...code(lines), { path: "a.test.ts", added: 900, deleted: 0 }];
-  assert.deepEqual(checkIncrement(code(LINE_CAPS["fast-follow"]), "fast-follow", ["a.ts"]), { ok: true, lines: 150 });
+  assert.deepEqual(checkIncrement(code(LINE_CAPS["fast-follow"]), "fast-follow", ["a.ts"]), { ok: true, lines: 150, outside: [] });
   assert.equal(checkIncrement(code(151), "fast-follow", ["a.ts"]).ok, false);
-  assert.deepEqual(checkIncrement(withTests(100), "fast-follow", ["a.ts"]), { ok: true, lines: 100 });
-  assert.deepEqual(checkIncrement(code(400), "fix-then-merge", ["a.ts"]), { ok: true, lines: 400 });
+  assert.deepEqual(checkIncrement(withTests(100), "fast-follow", ["a.ts"]), { ok: true, lines: 100, outside: [] });
+  assert.deepEqual(checkIncrement(code(400), "fix-then-merge", ["a.ts"]), { ok: true, lines: 400, outside: [] });
   const over = checkIncrement(code(401), "fix-then-merge", ["a.ts"]);
   assert.equal(over.ok, false);
   assert.match(!over.ok ? over.reason : "", /401 lines outside tests, more than the 400/);
-  assert.equal(checkIncrement([{ path: "a.ts", added: 1, deleted: 1 }], "fast-follow", ["a.ts"]).ok && true, true);
 });
 
-test("a fix may touch the findings' files and any tests, nothing else", () => {
-  const other = checkIncrement([{ path: "a.ts", added: 1, deleted: 0 }, { path: "other.ts", added: 1, deleted: 0 }], "fast-follow", ["a.ts"]);
-  assert.equal(other.ok, false);
-  assert.match(!other.ok ? other.reason : "", /`other.ts`/);
-  assert.equal(checkIncrement([{ path: "a.ts", added: 1, deleted: 0 }, { path: "tests/new.test.ts", added: 50, deleted: 0 }], "fast-follow", ["a.ts"]).ok, true);
+test("files outside the findings' files don't fail a small fix; they are handed on to be judged, and tests never are", () => {
+  const files = [{ path: "a.ts", added: 1, deleted: 0 }, { path: "scripts/helper.sh", added: 20, deleted: 0 }, { path: "docs/guide.md", added: 3, deleted: 1 }, { path: "tests/new.test.ts", added: 50, deleted: 0 }];
+  const result = checkIncrement(files, "fast-follow", ["a.ts"]);
+  assert.deepEqual(result, { ok: true, lines: 25, outside: ["scripts/helper.sh", "docs/guide.md"] });
   assert.equal(checkIncrement([], "fast-follow", ["a.ts"]).ok, false);
+});
+
+test("too many files outside the findings' files is new work, however small each is", () => {
+  const many = (count: number) => Array.from({ length: count }, (_, index) => ({ path: `other${index}.ts`, added: 1, deleted: 0 }));
+  assert.equal(checkIncrement(many(MAX_OUTSIDE_FILES), "fast-follow", ["a.ts"]).ok, true);
+  const over = checkIncrement(many(MAX_OUTSIDE_FILES + 1), "fast-follow", ["a.ts"]);
+  assert.equal(over.ok, false);
+  assert.match(!over.ok ? over.reason : "", /11 files the earlier findings were not about, more than the 10/);
 });
 
 const prior: PriorFinding[] = [{ ...finding("a.ts", "high", "Crash"), id: "F1" }, { ...finding("b.ts", "medium", "Leak"), id: "F2" }];
@@ -171,6 +177,54 @@ test("a skipped recheck says why and what to do", () => {
   assert.equal(comment.includes(MARKER), false);
 });
 
+const related = (file: string, finding = "F1"): ScopeCheck => ({ file, related: true, finding, reason: "The finding asks for a shared helper." });
+
+test("a file outside the findings' files keeps a recheck from clearing unless a fix is shown to need it", () => {
+  const checks = [fixed("F1"), fixed("F2")];
+  assert.deepEqual(unrelatedFiles(["x.sh", "y.md"], [related("x.sh")]), ["y.md"]);
+  assert.deepEqual(unrelatedFiles(["x.sh"], [{ ...related("x.sh"), related: false }]), ["x.sh"]);
+  assert.equal(judge(prior, checks, [], ["x.sh"], [related("x.sh")]).clear, true);
+  const result = judge(prior, checks, [], ["x.sh", "y.md"], [related("x.sh")]);
+  assert.equal(result.clear, false);
+  assert.deepEqual(result.unrelated, ["y.md"]);
+  assert.match(result.recommendation, /^\*\*Recommendation: merge and fast-follow\.\*\* The new commits also change 1 file that no earlier finding needed \(`y.md`\), so a full review should read that change\./);
+  assert.equal(judge(prior, checks, [], ["x.sh"], []).clear, false, "no answer means not related");
+  assert.equal(judge(prior, checks, [], [], []).clear, true, "nothing outside the findings' files needs no answer");
+});
+
+test("a medium or high finding is named before an unrelated file", () => {
+  const checks = [fixed("F1"), { id: "F2", state: "open" as const, reason: "" }];
+  assert.match(judge(prior, checks, [], ["y.md"], []).recommendation, /^\*\*Recommendation: merge and fast-follow\.\*\* 1 medium severity finding/);
+});
+
+test("the model's scope answers are read per file, and one that names no real finding is not trusted", () => {
+  const scope = parseScopeChecks({ scope: [
+    { file: "a.sh", related: true, finding: "F1", reason: " needed " },
+    { file: "b.sh", related: true, finding: "F9", reason: "?" },
+    { file: "c.sh", related: true, finding: null, reason: "?" },
+    { file: "d.sh", related: false, finding: "F2", reason: "tidy-up" },
+  ] }, ["a.sh", "b.sh", "c.sh", "d.sh", "e.sh"], prior);
+  assert.deepEqual(scope.map((entry) => [entry.file, entry.related, entry.finding]), [
+    ["a.sh", true, "F1"], ["b.sh", false, null], ["c.sh", false, null], ["d.sh", false, "F2"], ["e.sh", false, null],
+  ]);
+  assert.equal(scope[0]!.reason, "needed");
+  assert.equal(scope[4]!.reason, "The checker gave no answer for this file.");
+  assert.deepEqual(parseScopeChecks(undefined, [], prior), []);
+});
+
+test("a recheck's review lists each file outside the findings' files with the answer", () => {
+  const checks = [fixed("F1"), fixed("F2")];
+  const scope = [related("scripts/helper.sh"), { file: "docs/guide.md", related: false, finding: null, reason: "A rewording no finding asked for." }];
+  const outside = ["scripts/helper.sh", "docs/guide.md"];
+  const body = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, outside, scope, result: judge(prior, checks, [], outside, scope) });
+  assert.match(body, /#### Changes outside the findings' files/);
+  assert.match(body, /- ✅ `scripts\/helper.sh` Needed for F1: The finding asks for a shared helper\./);
+  assert.match(body, /- ❌ `docs\/guide.md` Not tied to a finding: A rewording no finding asked for\./);
+  assert.match(body, /automatic recheck has stopped/);
+  const clean = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, result: judge(prior, checks, []) });
+  assert.doesNotMatch(clean, /Changes outside the findings' files/);
+});
+
 // The plan command, run as the action runs it, on files the action wrote.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
@@ -202,12 +256,15 @@ test("the plan command picks the latest full review and plans a recheck of a sma
   assert.equal(result.plan.lines, 12);
   assert.deepEqual(result.plan.prior.map((entry: PriorFinding) => `${entry.id} ${entry.file}`), ["F1 a.ts", "F2 b.ts"]);
   assert.equal(result.comment, null);
+  assert.deepEqual(result.plan.outside, []);
+  assert.deepEqual(plan("plan", reviews, "3\t0\ta.ts\n5\t0\tscripts/helper.sh\n").plan.outside, ["scripts/helper.sh"]);
 });
 
 test("the plan command skips, with a comment, when the fix is too big, elsewhere, empty, or the base is gone", () => {
   const reviews = [fullReview([finding("a.ts", "medium")])];
   assert.match(plan("plan", reviews, "151\t0\ta.ts\n").comment ?? "", /^### Recheck skipped\n\nThe new commits change 151 lines/);
-  assert.match(plan("plan", reviews, "1\t0\tother.ts\n").comment ?? "", /`other.ts`/);
+  const manyOther = Array.from({ length: 11 }, (_, index) => `1\t0\tother${index}.ts\n`).join("");
+  assert.match(plan("plan", reviews, manyOther).comment ?? "", /11 files the earlier findings were not about/);
   assert.match(plan("plan", reviews, "", { HEAD: BASE }).comment ?? "", /no new commits/);
   assert.match(plan("plan", reviews, "1\t0\ta.ts\n", { NUMSTAT_OK: "false" }).comment ?? "", /no longer in this branch's history/);
   assert.equal(plan("plan", reviews, "151\t0\ta.ts\n").plan.ok, false);
