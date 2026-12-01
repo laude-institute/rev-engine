@@ -209,7 +209,15 @@ export function buildRecheckReview(input: RecheckReviewInput): string {
   return `${sections.join("\n\n")}\n\n${recheckMarker(baseSha)}\n${MARKER}`;
 }
 
-/** A comment for the pull request when a recheck cannot run, which says what to do instead. */
-export function skippedComment(reason: string): string {
-  return `### Recheck skipped\n\n${reason}\n\nComment \`/review\` for a full review.`;
+/** Names the full review a skipped recheck would have followed, so a workflow can tell that one was tried. */
+export function skippedMarker(baseSha: string): string {
+  return `<!-- rev-engine-recheck-skipped base=${baseSha} -->`;
+}
+
+/**
+ * A comment for the pull request when a recheck cannot run, which says what to do instead. When the full review is
+ * known, it carries a line naming it, so a push does not start another recheck of the same full review.
+ */
+export function skippedComment(reason: string, baseSha?: string): string {
+  return `### Recheck skipped\n\n${reason}\n\nComment \`/review\` for a full review.${baseSha ? `\n\n${skippedMarker(baseSha)}` : ""}`;
 }

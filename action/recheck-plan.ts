@@ -29,7 +29,7 @@ const planPath = required("PLAN_PATH");
 
 async function skip(reason: string): Promise<never> {
   await writeFile(planPath, `${JSON.stringify({ ok: false, reason })}\n`);
-  await writeFile(required("COMMENT_PATH"), skippedComment(reason));
+  await writeFile(required("COMMENT_PATH"), skippedComment(reason, base?.commit_id));
   console.error(`recheck skipped: ${reason}`);
   process.exit(0);
 }
