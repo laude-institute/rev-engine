@@ -45,7 +45,7 @@ else if (process.env.NUMSTAT_OK?.trim() === "false") {
   if (!increment.ok) await skip(increment.reason);
   else {
     const prior: PriorFinding[] = review.findings.map((finding, index) => ({ ...finding, id: `F${index + 1}` }));
-    await writeFile(planPath, `${JSON.stringify({ ok: true, kind: review.kind, base: review.commit, head, lines: increment.lines, prior })}\n`);
+    await writeFile(planPath, `${JSON.stringify({ ok: true, kind: review.kind, base: review.commit, head, lines: increment.lines, outside: increment.outside, prior })}\n`);
     console.error(`recheck planned: ${prior.length} earlier finding(s), ${increment.lines} changed line(s) outside tests`);
   }
 }

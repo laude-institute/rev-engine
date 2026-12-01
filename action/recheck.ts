@@ -5,7 +5,8 @@
 // A recheck exists so that a pull request whose review said "merge and fast-follow" or "fix, then merge" can be cleared
 // after the fix, without a full re-review that could find new things forever. So it is bounded three ways:
 //   - it starts only from a full review, never from a recheck, so at most one runs per full review;
-//   - it refuses a fix that is too big to be a fix, or that touches files the findings were not about;
+//   - it refuses a fix that is too big to be a fix, and does not clear when it changes files the findings were not
+//     about unless a fix for a finding needed them (the model says which, and the review shows it);
 //   - it clears only when every earlier finding is fixed and the new commits add little and nothing above low severity.
 import { decodeFindings, MARKER, type Finding, type Severity } from "./comments.ts";
 
@@ -94,26 +95,30 @@ export function isTestFile(path: string): boolean {
     || /(^|\/)test_[^/]*\.py$|_test\.(py|go|rb)$/i.test(path);
 }
 
-export type Increment = { ok: true; lines: number } | { ok: false; reason: string };
+/** More changed files outside the findings' files than this is new work, whatever the model says about them. */
+export const MAX_OUTSIDE_FILES = 10;
+
+export type Increment = { ok: true; lines: number; outside: string[] } | { ok: false; reason: string };
 
 /**
- * Whether the commits since the full review look like a fix for its findings: small enough, and in the files the
- * findings were about (or in tests). Anything else is new work, which a full review should read.
+ * Whether the commits since the full review are small enough to be a fix. A fix often has to touch more than the
+ * findings' own files (a helper the finding asks for, its callers, a test, a document), so files outside them don't
+ * fail it. They are listed for the model to judge, and a change it does not tie to a finding keeps the recheck from
+ * clearing. Test files count toward neither limit and are never outside.
  */
 export function checkIncrement(files: ChangedFile[], kind: BaseKind, findingFiles: string[]): Increment {
   if (!files.length) return { ok: false, reason: "There are no new changes since the full review." };
   const named = new Set(findingFiles);
-  const elsewhere = files.filter((file) => !isTestFile(file.path) && !named.has(file.path)).map((file) => file.path);
-  if (elsewhere.length) {
-    const shown = elsewhere.slice(0, 5).map((path) => `\`${path}\``).join(", ");
-    return { ok: false, reason: `The new commits change files the earlier findings were not about (${shown}${elsewhere.length > 5 ? `, and ${elsewhere.length - 5} more` : ""}), so they are more than a fix.` };
+  const outside = files.filter((file) => !isTestFile(file.path) && !named.has(file.path)).map((file) => file.path);
+  if (outside.length > MAX_OUTSIDE_FILES) {
+    return { ok: false, reason: `The new commits change ${outside.length} files the earlier findings were not about, more than the ${MAX_OUTSIDE_FILES} a recheck takes, so they are more than a fix.` };
   }
   const lines = files.filter((file) => !isTestFile(file.path)).reduce((sum, file) => sum + file.added + file.deleted, 0);
   const cap = LINE_CAPS[kind];
   if (lines > cap) {
     return { ok: false, reason: `The new commits change ${lines} lines outside tests, more than the ${cap} a recheck takes after a "${kind === "fast-follow" ? "merge and fast-follow" : "fix, then merge"}" review, so they are more than a fix.` };
   }
-  return { ok: true, lines };
+  return { ok: true, lines, outside };
 }
 
 export type FixState = "fixed" | "partly_fixed" | "open";
@@ -130,12 +135,23 @@ export interface FixCheck {
   reason: string;
 }
 
+/** The model's answer for one file outside the findings' files: whether a fix for a finding needed that change. */
+export interface ScopeCheck {
+  file: string;
+  related: boolean;
+  /** The finding (F1, F2 and so on) the change is for, when related. */
+  finding: string | null;
+  reason: string;
+}
+
 export interface RecheckResult {
   clear: boolean;
   /** Earlier findings the commits did not fully fix. */
   unfixed: PriorFinding[];
   /** Findings in the new commits. */
   added: Finding[];
+  /** Files outside the findings' files that no finding's fix was shown to need. */
+  unrelated: string[];
   /** The recommendation line, in the format Auto-merge reads. */
   recommendation: string;
 }
@@ -144,13 +160,22 @@ function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-/** Clears only when every earlier finding is fixed and the new commits add at most MAX_NEW_FINDINGS, all low severity. */
-export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[]): RecheckResult {
+/** The files outside the findings' files that the model did not tie to a finding. A file it gave no answer for counts as unrelated. */
+export function unrelatedFiles(outside: string[], scope: ScopeCheck[]): string[] {
+  return outside.filter((file) => !scope.some((entry) => entry.file === file && entry.related));
+}
+
+/**
+ * Clears only when every earlier finding is fixed, every file outside the findings' files was needed by a fix, and the
+ * new commits add at most MAX_NEW_FINDINGS, all low severity.
+ */
+export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[], outside: string[] = [], scope: ScopeCheck[] = []): RecheckResult {
   const unfixed = prior.filter((finding) => (checks.find((check) => check.id === finding.id)?.state ?? "open") !== "fixed");
+  const unrelated = unrelatedFiles(outside, scope);
   const worse = (severity: Severity) => [...unfixed, ...added].filter((finding) => finding.severity === severity).length;
   const high = worse("high");
   const medium = worse("medium");
-  const clear = !unfixed.length && !high && !medium && added.length <= MAX_NEW_FINDINGS;
+  const clear = !unfixed.length && !unrelated.length && !high && !medium && added.length <= MAX_NEW_FINDINGS;
   let recommendation: string;
   if (clear) {
     recommendation = `**Recommendation: merge.** The new commits fix ${count(prior.length, "earlier finding")}${added.length ? ` and add ${count(added.length, "low severity finding")}, which can be fixed after the merge` : " and add nothing of medium or high severity"}.`;
@@ -158,10 +183,12 @@ export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[
     recommendation = `**Recommendation: fix, then merge.** ${count(high, "high severity finding")} should be fixed first.`;
   } else if (medium) {
     recommendation = `**Recommendation: merge and fast-follow.** ${count(medium, "medium severity finding")} can be fixed after the merge.`;
+  } else if (unrelated.length) {
+    recommendation = `**Recommendation: merge and fast-follow.** The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
   } else {
     recommendation = `**Recommendation: merge and fast-follow.** The new commits add ${count(added.length, "low severity finding")}, more than a recheck clears (${MAX_NEW_FINDINGS}). They can be fixed after the merge.`;
   }
-  return { clear, unfixed, added, recommendation };
+  return { clear, unfixed, added, unrelated, recommendation };
 }
 
 export interface RecheckReviewInput {
@@ -170,6 +197,9 @@ export interface RecheckReviewInput {
   model: string;
   prior: PriorFinding[];
   checks: FixCheck[];
+  /** Files outside the findings' files, and the model's answers about them. */
+  outside?: string[];
+  scope?: ScopeCheck[];
   result: RecheckResult;
 }
 
@@ -202,6 +232,15 @@ export function buildRecheckReview(input: RecheckReviewInput): string {
     sections.push(`#### New findings in these commits\n\n${added.join("\n")}`);
   } else {
     sections.push("#### New findings in these commits\n\nNone.");
+  }
+  const outside = input.outside ?? [];
+  if (outside.length) {
+    const lines = outside.map((file) => {
+      const answer = (input.scope ?? []).find((entry) => entry.file === file);
+      if (answer?.related) return `- ✅ \`${file}\` Needed for ${answer.finding ?? "a finding"}${answer.reason ? `: ${answer.reason}` : "."}`;
+      return `- ❌ \`${file}\` Not tied to a finding${answer?.reason ? `: ${answer.reason}` : "."}`;
+    });
+    sections.push(`#### Changes outside the findings' files\n\nThe earlier findings were not about these files, so each change is checked for whether a fix for a finding needed it.\n\n${lines.join("\n")}`);
   }
   if (!result.clear) {
     sections.push(`> **The automatic recheck has stopped here.** This recheck did not clear the pull request, and RevEngine will not recheck again on its own. After the findings above are addressed, comment \`/review recheck\` for another recheck of the commits since the full review, or \`/review\` for a full review.`);
