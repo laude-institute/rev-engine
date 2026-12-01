@@ -64,6 +64,18 @@ An agent can read the whole list and decide what to fix. There is no assessment 
 
 `/review human`, or `/review` alone, runs the default review.
 
+### Rechecks
+
+`/review recheck`, or `mode: recheck` from a workflow, reviews only the commits pushed since the pull request's latest full review, and says whether they fixed what that review found. It exists so a pull request whose review said "merge and fast-follow" or "fix, then merge" can be cleared after the fix, without a full re-review that could find new things forever.
+
+- **What it needs.** The latest full review recommended "merge and fast-follow" or "fix, then merge", said the change fits the project, and lists its findings. Every full review does since rechecks were added (a hidden line in its body holds the medium and high findings). A recheck is never based on another recheck, so a person starts any further one.
+- **Too big to be a fix.** It is skipped, with a comment on the pull request, when the new commits change more than 150 lines outside test files after a "merge and fast-follow" review or more than 400 after a "fix, then merge" review, or when they change files other than the ones the findings were in (test files are always fine). Then a full `/review` is needed.
+- **What it does.** One pass checks each earlier finding against the code at head (fixed, partly fixed or not fixed), and the ordinary review runs on a diff of only the new commits. It does not judge fit again: it carries the full review's verdict over.
+- **When it clears.** Every earlier finding is fixed, and the new commits add at most two findings, all low severity. It then recommends Merge. Otherwise the recommendation is the one its findings imply, and the review says that the automatic recheck has stopped and must be started again by hand.
+- **Its review.** It has the same heading, recommendation line and fit line as a full review, and a line `<!-- rev-engine-recheck base=<sha> -->` naming the full review it follows, so a merge gate can accept it in place of a full review of the head commit.
+
+Start one automatically on a push by running the action with `mode: recheck` on `pull_request: synchronize`, only when the latest review allows it. The `mode` input and `/review recheck` both work.
+
 ## Inputs
 
 | Input | Default | Meaning |

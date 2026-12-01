@@ -15,7 +15,7 @@
 2. Comment `/review` on a pull request.
 3. The findings come back as one review, with comments on the changed lines and a short summary that opens with merge advice.
 
-Comment `/review agent` instead for a review meant for an agent that manages the pull request: a fast swarm of cheap model reviews, with every finding listed in one comment. See [Agent reviews](docs/INSTALL.md#agent-reviews).
+Comment `/review agent` instead for a review meant for an agent that manages the pull request: a fast swarm of cheap model reviews, with every finding listed in one comment. See [Agent reviews](docs/INSTALL.md#agent-reviews). Comment `/review recheck` for a recheck of only the commits pushed since the latest full review, which can clear a pull request after the fix for what that review found. See [Rechecks](docs/INSTALL.md#rechecks).
 
 With Claude Opus 5.5, a typical review takes about 3 minutes and costs about $1 in model tokens.
 
