@@ -156,6 +156,14 @@ test("a recheck that does not clear says the loop stopped and how to start it ag
   assert.match(heading(body, "### Automated review"), /^\*\*Recommendation: merge and fast-follow\.\*\*/);
 });
 
+test("a skipped recheck names the full review it did not follow, so a push does not start another", () => {
+  assert.ok(skippedComment("Too big.", BASE).endsWith(`\n\n<!-- rev-engine-recheck-skipped base=${BASE} -->`));
+  assert.equal(skippedComment("No full review yet.").includes("rev-engine-recheck-skipped"), false);
+  const reviews = [fullReview([finding("a.ts", "medium")])];
+  assert.ok(plan("plan", reviews, "151\t0\ta.ts\n").comment?.includes(`base=${BASE} -->`));
+  assert.equal(plan("plan", [], "").comment?.includes("rev-engine-recheck-skipped"), false);
+});
+
 test("a skipped recheck says why and what to do", () => {
   const comment = skippedComment("The new commits are too big.");
   assert.match(comment, /^### Recheck skipped\n\nThe new commits are too big\./);
