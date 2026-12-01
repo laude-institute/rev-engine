@@ -65,6 +65,10 @@ export interface Config {
   fixModel: string | null;
   /** Where the fit assessment is written. */
   fitOutPath: string;
+  /** A recheck's plan: the earlier findings to check against the diff, which then holds only the commits since. Null for a full review. */
+  recheckPath: string | null;
+  /** Where a recheck writes its answers about the earlier findings. */
+  recheckOutPath: string;
   /** When set, the findings are also written here with their severity, title and detail kept apart. */
   detailsOutPath: string | null;
   /** When set, every model conversation of the run is written here, for replaying the review offline. */
@@ -190,6 +194,8 @@ export function loadConfig(env: Env): Config {
     fitModel,
     fixModel,
     fitOutPath: join(dirname(outPath), "fit.json"),
+    recheckPath: env.RB_RECHECK_JSON?.trim() || null,
+    recheckOutPath: join(dirname(outPath), "recheck.json"),
     detailsOutPath: env.RB_DETAILS_OUT?.trim() || null,
     transcriptOutPath,
     contextOutPath: env.RB_CONTEXT_OUT?.trim() || null,
