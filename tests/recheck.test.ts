@@ -145,8 +145,9 @@ test("a recheck's review reads like a full review where Auto-merge looks, and na
   assert.equal(recheckBase(body), BASE);
   assert.match(heading(body, "### Automated review"), /^\*\*Recommendation: merge\.\*\*/);
   assert.match(heading(body, "#### Does this change belong in the project?"), /^\*\*It fits the project\.\*\*/);
-  assert.match(body, /✅ Fixed: \*\*Crash\.\*\* `a\.ts:10-12` The code now checks\./);
-  assert.match(body, /#### New findings in these commits\n\nNone\./);
+  assert.match(body, /✅ Fixed: \*\*Crash\.\*\* `a\.ts:10-12`\n/);
+  assert.doesNotMatch(body, /The code now checks/, "a fixed finding doesn't repeat the checker's reason");
+  assert.match(body, /#### New findings\n\nNone\./);
   assert.doesNotMatch(body, /automatic recheck has stopped/);
   assert.equal(latestFullReview([{ id: 9, commit_id: HEAD, body }]), null, "a recheck is never the base of another");
 });
@@ -156,7 +157,7 @@ test("a recheck that does not clear says the loop stopped and how to start it ag
   const added = [finding("a.ts", "low", "Naming")];
   const body = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, result: judge(prior, checks, added) });
   assert.match(body, /❌ Not fixed: \*\*Leak\.\*\*/);
-  assert.match(body, /Low severity: \*\*Naming\.\*\*/);
+  assert.match(body, /Low: \*\*Naming\.\*\*/);
   assert.match(body, /The automatic recheck has stopped here/);
   assert.match(body, /`\/review recheck`/);
   assert.match(heading(body, "### Automated review"), /^\*\*Recommendation: merge and fast-follow\.\*\*/);
@@ -212,13 +213,14 @@ test("the model's scope answers are read per file, and one that names no real fi
   assert.deepEqual(parseScopeChecks(undefined, [], prior), []);
 });
 
-test("a recheck's review lists each file outside the findings' files with the answer", () => {
+test("a recheck's review lists only the files outside the findings' files that no fix needed", () => {
   const checks = [fixed("F1"), fixed("F2")];
   const scope = [related("scripts/helper.sh"), { file: "docs/guide.md", related: false, finding: null, reason: "A rewording no finding asked for." }];
   const outside = ["scripts/helper.sh", "docs/guide.md"];
   const body = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, outside, scope, result: judge(prior, checks, [], outside, scope) });
   assert.match(body, /#### Changes outside the findings' files/);
-  assert.match(body, /- ✅ `scripts\/helper.sh` Needed for F1: The finding asks for a shared helper\./);
+  assert.match(body, /- ✅ 1 other file needed by a fix\./);
+  assert.doesNotMatch(body, /scripts\/helper\.sh/, "a file a fix needed is counted, not listed");
   assert.match(body, /- ❌ `docs\/guide.md` Not tied to a finding: A rewording no finding asked for\./);
   assert.match(body, /automatic recheck has stopped/);
   const clean = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, result: judge(prior, checks, []) });

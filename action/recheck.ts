@@ -216,36 +216,50 @@ const STATE_LABEL: Record<FixState, string> = { fixed: "Fixed", partly_fixed: "P
  */
 export function buildRecheckReview(input: RecheckReviewInput): string {
   const { baseSha, head, model, prior, checks, result } = input;
+  const base = baseSha.slice(0, 7);
   const sections = [
-    `### Automated review\n\n${result.recommendation}\n\nRechecked the commits since the full review of ${baseSha.slice(0, 7)}, up to ${head.slice(0, 7)}, with ${model}, by reading the code. It did not run the code or look at the checks. It looks only at those commits and at whether they fixed what the full review found.`,
-    `#### Does this change belong in the project?\n\n**It fits the project.** Carried over from the full review of ${baseSha.slice(0, 7)}; a recheck does not judge fit again.`,
+    `### Automated review\n\n${result.recommendation}\n\nRecheck of ${base}..${head.slice(0, 7)} (${model}), read-only: it covers only the new commits and whether they fixed the earlier findings.`,
+    `#### Does this change belong in the project?\n\n**It fits the project.** Carried over from the full review of ${base}.`,
   ];
+  // A fixed finding is one line, since the reader only needs to know it is done. Only what is still wrong gets the checker's reason.
   const earlier = prior.map((finding) => {
     const check = checks.find((entry) => entry.id === finding.id);
     const state = check?.state ?? "open";
-    const mark = state === "fixed" ? "✅" : "❌";
-    return `- ${mark} ${STATE_LABEL[state]}: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\`${check?.reason ? ` ${check.reason}` : ""}`;
+    const line = `- ${state === "fixed" ? "✅" : "❌"} ${STATE_LABEL[state]}: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\``;
+    return state !== "fixed" && check?.reason ? `${line} ${check.reason}` : line;
   });
   sections.push(`#### Earlier findings\n\n${earlier.join("\n")}`);
   if (result.added.length) {
-    const added = result.added.map((finding) => `- ${finding.severity === "high" ? "High" : finding.severity === "medium" ? "Medium" : "Low"} severity: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\` ${finding.detail}`.replace(/\s*\n+\s*/g, " "));
-    sections.push(`#### New findings in these commits\n\n${added.join("\n")}`);
+    const added = result.added.map((finding) => `- ${finding.severity === "high" ? "High" : finding.severity === "medium" ? "Medium" : "Low"}: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\` ${firstSentence(finding.detail)}`);
+    sections.push(`#### New findings\n\n${added.join("\n")}`);
   } else {
-    sections.push("#### New findings in these commits\n\nNone.");
+    sections.push("#### New findings\n\nNone.");
   }
+  // Files a fix needed are not news, so they share one line. Only a change nothing asked for is listed.
   const outside = input.outside ?? [];
   if (outside.length) {
-    const lines = outside.map((file) => {
-      const answer = (input.scope ?? []).find((entry) => entry.file === file);
-      if (answer?.related) return `- ✅ \`${file}\` Needed for ${answer.finding ?? "a finding"}${answer.reason ? `: ${answer.reason}` : "."}`;
-      return `- ❌ \`${file}\` Not tied to a finding${answer?.reason ? `: ${answer.reason}` : "."}`;
+    const scope = input.scope ?? [];
+    const unrelated = new Set(unrelatedFiles(outside, scope));
+    const lines = outside.filter((file) => unrelated.has(file)).map((file) => {
+      const reason = scope.find((entry) => entry.file === file)?.reason;
+      return `- ❌ \`${file}\` Not tied to a finding${reason ? `: ${firstSentence(reason)}` : "."}`;
     });
-    sections.push(`#### Changes outside the findings' files\n\nThe earlier findings were not about these files, so each change is checked for whether a fix for a finding needed it.\n\n${lines.join("\n")}`);
+    const needed = outside.length - unrelated.size;
+    if (needed) lines.push(`- ✅ ${count(needed, "other file")} needed by a fix.`);
+    sections.push(`#### Changes outside the findings' files\n\n${lines.join("\n")}`);
   }
   if (!result.clear) {
-    sections.push(`> **The automatic recheck has stopped here.** This recheck did not clear the pull request, and RevEngine will not recheck again on its own. After the findings above are addressed, comment \`/review recheck\` for another recheck of the commits since the full review, or \`/review\` for a full review.`);
+    sections.push(`> **The automatic recheck has stopped here.** After fixing the above, comment \`/review recheck\` or \`/review\`.`);
   }
   return `${sections.join("\n\n")}\n\n${recheckMarker(baseSha)}\n${MARKER}`;
+}
+
+/** The first sentence of a longer explanation, capped so one finding cannot take over the review. */
+export function firstSentence(text: string, max = 220): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const end = flat.search(/[.!?](\s|$)/);
+  const sentence = end === -1 ? flat : flat.slice(0, end + 1);
+  return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
 
 /** Names the full review a skipped recheck would have followed, so a workflow can tell that one was tried. */
