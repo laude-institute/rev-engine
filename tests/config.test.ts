@@ -39,6 +39,16 @@ test("reads the minimum severity and the fit model", () => {
   assert.equal(loadConfig({ ...BASE, RB_CONFIG_MODE: "agent", RB_CONFIG_MAX_FINDINGS: "30" }).maxFindings, 30);
 });
 
+test("checks rejected findings again only when asked, from a given severity", () => {
+  assert.equal(loadConfig(BASE).recheck, null);
+  assert.ok(!describeSettings(loadConfig(BASE)).includes("recheck"), "the settings line of a run without it is unchanged");
+  const config = loadConfig({ ...BASE, RB_CONFIG_RECHECK: "medium" });
+  assert.equal(config.recheck, "medium");
+  assert.ok(describeSettings(config).includes("verify=lenient recheck=medium second_look="));
+  assert.equal(loadConfig({ ...BASE, RB_CONFIG_RECHECK: "off" }).recheck, null);
+  assert.throws(() => loadConfig({ ...BASE, RB_CONFIG_RECHECK: "on" }), /RB_CONFIG_RECHECK/);
+});
+
 test("retries an empty review unless told not to", () => {
   assert.equal(loadConfig(BASE).retryEmpty, true);
   const config = loadConfig({ ...BASE, RB_CONFIG_RETRY_EMPTY: "off" });

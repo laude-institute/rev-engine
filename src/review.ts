@@ -326,6 +326,29 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
       });
       const before = survivors;
       const verdicts = new Map(parseVerdicts(submission.verdicts).map((verdict) => [verdict.id, verdict]));
+      // One verifier's rejection can be wrong. Where asked, the rejected findings that are severe enough are checked
+      // again in a new conversation, which is not told of the first verdicts. A finding stays rejected only when
+      // that check rejects it too. A second check that fails leaves the first verdicts as they are.
+      const doubted = config.recheck ? atLeast(survivors.filter((candidate) => verdicts.get(candidate.id)?.verdict === "rejected"), config.recheck) : [];
+      if (doubted.length && finishDeadline - Date.now() >= MIN_VERIFY_MS) {
+        const caller = `verifier second check (${config.verifierModel})`;
+        try {
+          const again = await runAgent({
+            chat, model: config.verifierModel, system: VERIFIER_SYSTEM,
+            prompt: verifierPrompt(pr, changed, diff, doubted, decisions), submit: decisions ? submitVerdictsWithPrior : submitVerdicts,
+            workspace: track(caller, new Workspace(config.repoDir, config.diffPath, config.base)),
+            deadline: finishDeadline, maxTurns: config.maxTurns, log, caller,
+            ...(config.verifierEffort ? { effort: config.verifierEffort } : {}),
+          });
+          const kept = parseVerdicts(again.verdicts).filter((verdict) => verdict.verdict !== "rejected" && doubted.some((candidate) => candidate.id === verdict.id));
+          for (const verdict of kept) verdicts.set(verdict.id, verdict);
+          log(`recheck kept ${kept.length} of ${doubted.length} rejected finding(s)${kept.length ? `: ${kept.map((verdict) => `${verdict.id} (${verdict.verdict})`).join(", ")}` : ""}`);
+        } catch (error) {
+          log(`recheck failed, keeping the first verdicts: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } else if (doubted.length) {
+        log("recheck skipped: too little time is left");
+      }
       survivors = applyVerdicts(survivors, [...verdicts.values()], config.verify === "strict").map((candidate) => {
         // A repeat the verifier kept says which earlier finding it is, so the author can tell a regression from noise.
         const verdict = verdicts.get(candidate.id);
