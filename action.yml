@@ -50,6 +50,9 @@ inputs:
   fit:
     description: Set to "on" to also say whether the change belongs in the project, judged by the goals and design the project states.
     default: "on"
+  merge-verdict:
+    description: Set to "on" to have the model weigh the findings for the merge advice, in place of the plain rules on their severities.
+    default: "off"
   time-budget:
     description: Seconds allowed for the review.
     default: "780"
@@ -274,6 +277,7 @@ runs:
         # A recheck does not judge fit again: it carries the full review's verdict over.
         RB_CONFIG_FIT: ${{ inputs.fit == 'on' && steps.ask.outputs.mode != 'recheck' && inputs.model || '' }}
         RB_RECHECK_JSON: ${{ steps.ask.outputs.mode == 'recheck' && '/work/pr/recheck.json' || '' }}
+        RB_CONFIG_MERGE_VERDICT: ${{ inputs.merge-verdict == 'on' && steps.ask.outputs.mode == 'human' && inputs.model || '' }}
         MODE: ${{ steps.ask.outputs.mode }}
         AGENT_MODEL: ${{ inputs.agent-model }}
       run: |
@@ -306,7 +310,7 @@ runs:
           -v "$RUNNER_TEMP/rev-engine-prime/pr:/work/pr:ro" \
           -v "$RUNNER_TEMP/rev-engine-prime/out:/work/out" \
           -e MODEL_API_KEY -e RB_MODEL_BASE_URL -e RB_MODEL_API -e RB_MODEL_EXTRA_BODY -e RB_MODEL_EXTRA_BODY_BY_MODEL -e RB_NWO -e RB_PR_NUMBER -e RB_BASE -e RB_HEAD \
-          -e RB_CONFIG_MODEL -e RB_CONFIG_TIME_BUDGET -e RB_CONFIG_FIT -e RB_RECHECK_JSON -e RB_DETAILS_OUT=/work/out/details.json \
+          -e RB_CONFIG_MODEL -e RB_CONFIG_TIME_BUDGET -e RB_CONFIG_FIT -e RB_CONFIG_MERGE_VERDICT -e RB_RECHECK_JSON -e RB_DETAILS_OUT=/work/out/details.json \
           -e RB_REPO=/work/repo -e RB_DIFF=/work/pr/diff.patch -e RB_PR_JSON=/work/pr/pr.json -e RB_PRIOR_JSON=/work/pr/prior.json \
           -e RB_OUT=/work/out/findings.json -e RB_ATTEMPT=1 \
           rev-engine-prime:action
@@ -345,5 +349,5 @@ runs:
           -v "$GITHUB_ACTION_PATH/action:/agent/action:ro" \
           -v "$RUNNER_TEMP/rev-engine-prime:/work:ro" \
           -e GITHUB_TOKEN -e GITHUB_API_URL -e GITHUB_GRAPHQL_URL -e RB_NWO -e RB_PR_NUMBER -e RB_HEAD -e REVIEW_MODEL -e REVIEW_MODE -e MIN_SEVERITY -e MAX_COMMENTS -e RECHECK_PLAN_PATH -e RECHECK_CHECKS_PATH \
-          -e FINDINGS_PATH=/work/out/details.json -e FIT_PATH=/work/out/fit.json -e DIFF_PATH=/work/pr/diff.patch \
+          -e FINDINGS_PATH=/work/out/details.json -e FIT_PATH=/work/out/fit.json -e MERGE_VERDICT_PATH=/work/out/merge_verdict.json -e DIFF_PATH=/work/pr/diff.patch \
           rev-engine-prime:action /agent/action/post.ts

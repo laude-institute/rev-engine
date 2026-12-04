@@ -224,8 +224,10 @@ function report(dir: string, meta: Record<string, unknown>, json: boolean): Summ
   const summary = summarize(findings);
   const fitPath = join(dir, "out", "fit.json");
   const fit = existsSync(fitPath) ? JSON.parse(readFileSync(fitPath, "utf8")) as { verdict: string; summary: string; question?: string } : null;
+  const verdictPath = join(dir, "out", "merge_verdict.json");
+  const mergeVerdict = existsSync(verdictPath) ? JSON.parse(readFileSync(verdictPath, "utf8")) as { verdict: string; summary?: string } : null;
   if (json) {
-    process.stdout.write(`${JSON.stringify({ meta, findings, decided, fit }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ meta, findings, decided, fit, merge_verdict: mergeVerdict }, null, 2)}\n`);
     return summary;
   }
   findings.sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || a.file.localeCompare(b.file));
@@ -239,6 +241,7 @@ function report(dir: string, meta: Record<string, unknown>, json: boolean): Summ
     process.stdout.write("\n");
   }
   if (fit) process.stdout.write(`  Fit: ${fit.verdict}. ${fit.summary}${fit.question ? `\n  ${fit.question}` : ""}\n`);
+  if (mergeVerdict) process.stdout.write(`  Merge verdict: ${mergeVerdict.verdict}.${mergeVerdict.summary ? ` ${mergeVerdict.summary}` : ""}\n`);
   if (decided.length) process.stdout.write(`  ${decided.length} earlier finding(s) suppressed by prior decisions\n`);
   return summary;
 }

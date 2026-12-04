@@ -23,6 +23,12 @@ export interface Fit {
   reasons: Array<{ point: string; source: string; detail?: string }>;
 }
 
+export interface MergeVerdict {
+  verdict: string;
+  summary?: string;
+  blocking?: number[];
+}
+
 /** A review comment in the form the GitHub API takes. */
 export interface LineComment {
   path: string;
@@ -50,7 +56,7 @@ export type Hunks = Map<string, Array<[number, number]>>;
 export const MARKER = "<!-- rev-engine-prime -->";
 
 /**
- * A full review carries its medium and high severity findings on a line of its own, so a later recheck can read
+ * A full review carries its medium, high and merge-blocking findings on a line of its own, so a later recheck can read
  * exactly what it has to check, without parsing the summary text or its line comments.
  */
 export const FINDINGS_PREFIX = "<!-- rev-engine-findings:";
@@ -66,9 +72,9 @@ export interface EncodedFindings {
   truncated: boolean;
 }
 
-/** The line for a review's body, or an empty string when no finding is above low severity. */
-export function encodeFindings(findings: Finding[]): string {
-  const serious = findings.filter((finding) => finding.severity !== "low");
+/** The line for a review's body, or an empty string when no finding needs a recheck. */
+export function encodeFindings(findings: Finding[], blockers: ReadonlySet<Finding> = new Set()): string {
+  const serious = findings.filter((finding) => finding.severity !== "low" || blockers.has(finding));
   if (!serious.length) return "";
   const pack = (kept: Finding[], truncated: boolean): string => Buffer.from(JSON.stringify({ v: 1, truncated, findings: kept })).toString("base64");
   const kept: Finding[] = [];
@@ -230,6 +236,7 @@ export interface ReviewParts {
 export interface ReviewInput {
   findings: Finding[];
   fit: Fit | null;
+  mergeVerdict?: MergeVerdict | null;
   hunks: Hunks;
   existing: ExistingComment[];
   /** Ids of earlier comments whose threads are resolved or answered with a decision. */
@@ -284,11 +291,17 @@ const FIT_QUESTION: Record<string, string> = {
   unclear: "The project states too little to tell whether the change belongs",
 };
 
+const MERGE_ADVICE: Record<string, string> = {
+  ship_it: "ship it",
+  fix_first: "fix, then merge",
+  not_safe: "not safe to merge",
+};
+
 /**
- * One line of merge advice, decided by plain rules from the findings and the fit
- * assessment. A question about whether the change belongs comes before any defect.
+ * One line of merge advice: the reviewer's merge verdict when it gave one, and otherwise plain
+ * rules from the findings. A question about whether the change belongs comes before either.
  */
-export function recommendation(findings: Finding[], fit: Fit | null): string {
+export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdict?: MergeVerdict | null): string {
   const high = findings.filter((finding) => finding.severity === "high").length;
   const medium = findings.filter((finding) => finding.severity === "medium").length;
   let advice: string;
@@ -301,6 +314,8 @@ export function recommendation(findings: Finding[], fit: Fit | null): string {
       const why = FIT_QUESTION[fit.verdict] ?? "The assessment below questions whether the change belongs in the project";
       advice = `**Recommendation: needs a maintainer's decision.** ${why}${high ? `, and ${count(high, "high severity finding")} should be fixed in any case` : ""}.`;
     }
+  } else if (mergeVerdict && MERGE_ADVICE[mergeVerdict.verdict]) {
+    advice = `**Recommendation: ${MERGE_ADVICE[mergeVerdict.verdict]}.** ${mergeVerdict.summary?.trim() || "Nothing the review found has to be fixed first."}`;
   } else if (high) {
     advice = `**Recommendation: fix, then merge.** ${count(high, "high severity finding")} should be fixed first.`;
   } else if (medium) {
@@ -345,8 +360,19 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
   }
 
   const level = input.minSeverity === "high" ? "high severity" : input.minSeverity === "medium" ? "medium or high severity" : "any severity";
-  const sections = [`### Automated review\n\n${recommendation(input.findings, input.fit)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks.`];
+  const sections = [`### Automated review\n\n${recommendation(input.findings, input.fit, input.mergeVerdict)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks.`];
   if (input.fit) sections.push(fitSection(input.fit));
+
+  const blocking = new Set<Finding>();
+  if (input.mergeVerdict?.verdict === "fix_first" || input.mergeVerdict?.verdict === "not_safe") {
+    for (const index of input.mergeVerdict.blocking ?? []) {
+      const finding = input.findings[index];
+      if (finding) blocking.add(finding);
+    }
+  }
+  if (blocking.size) {
+    sections.push(`#### Merge blockers\n\n${[...blocking].map((finding) => `- ${finding.title} (\`${location(finding)}\`)`).join("\n")}`);
+  }
 
   const lines: string[] = [];
   if (!shown.length) lines.push(`No findings of ${level}.`);
@@ -374,7 +400,7 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
     lines.push(`<details>\n<summary>${count(collapsed.length, "more finding")}, ${why}</summary>\n\n${collapsed.map(listed).join("\n")}\n\n</details>`);
   }
   sections.push(`#### Findings\n\n${lines.join("\n\n")}`);
-  const block = encodeFindings(input.findings);
+  const block = encodeFindings(input.findings, blocking);
   return { body: `${sections.join("\n\n")}${block ? `\n\n${block}` : ""}\n\n${MARKER}`, comments };
 }
 

@@ -1,6 +1,6 @@
 // Posts the findings of one run to the pull request as a single review.
 import { readFile } from "node:fs/promises";
-import { buildAgentReview, buildReview, MARKER, parseHunks, withoutLineComments, type ExistingComment, type Finding, type Fit, type ReviewInput, type ReviewParts, type Severity } from "./comments.ts";
+import { buildAgentReview, buildReview, MARKER, parseHunks, withoutLineComments, type ExistingComment, type Finding, type Fit, type MergeVerdict, type ReviewInput, type ReviewParts, type Severity } from "./comments.ts";
 import { isDecisionReply } from "./decisions.ts";
 import { buildRecheckReview, judge, type FixCheck, type PriorFinding, type ScopeCheck } from "./recheck.ts";
 
@@ -152,9 +152,10 @@ try {
     process.exit(0);
   }
   const fit = await optionalJson<Fit>(process.env.FIT_PATH);
+  const mergeVerdict = await optionalJson<MergeVerdict>(process.env.MERGE_VERDICT_PATH);
   const diff = await readFile(required("DIFF_PATH"), "utf8");
   const input = {
-    findings: output.findings, fit, hunks: parseHunks(diff), existing: await existingComments(), settled: await settledComments(), head,
+    findings: output.findings, fit, mergeVerdict, hunks: parseHunks(diff), existing: await existingComments(), settled: await settledComments(), head,
     model, minSeverity, maxComments, decided,
   };
   const parts = buildReview(input);

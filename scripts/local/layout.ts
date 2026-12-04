@@ -31,7 +31,7 @@ export interface LocalOptions {
 export const SETTING_NAMES = [
   "model", "verifier", "verify", "second_look", "min_severity",
   "max_findings", "mode", "time_budget", "max_turns", "effort", "fit",
-  "follow_up", "retry_empty",
+  "follow_up", "retry_empty", "merge_verdict",
 ] as const;
 
 type SettingName = (typeof SETTING_NAMES)[number];

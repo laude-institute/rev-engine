@@ -54,6 +54,7 @@ if (problem) {
   config = {
     ...config, models: config.models.map(() => model), verifierModel: model, effort: null, verifierEffort: null,
     followUpModel: config.followUpModel && model, fitModel: config.fitModel && model, fixModel: config.fixModel && model,
+    mergeVerdictModel: config.mergeVerdictModel && model,
   };
   log(`settings on the fallback: ${describeSettings(config)}`);
 }
@@ -160,6 +161,7 @@ try {
     await writeFile(config.detailsOutPath, `${JSON.stringify({ findings: details, ...(decided.length ? { decided } : {}) }, null, 2)}\n`);
   }
   if (outcome.fit) await writeFile(config.fitOutPath, `${JSON.stringify(outcome.fit, null, 2)}\n`);
+  if (outcome.mergeVerdict) await writeFile(config.mergeVerdictOutPath, `${JSON.stringify(outcome.mergeVerdict, null, 2)}\n`);
   if (config.contextOutPath) {
     const context = { nwo: config.nwo, pr_number: config.prNumber, head: config.head, diff_in_prompt: outcome.context.diffInPrompt, readers: outcome.context.readers };
     await writeFile(config.contextOutPath, `${JSON.stringify(context)}\n`);

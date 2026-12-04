@@ -63,8 +63,12 @@ export interface Config {
   fitModel: string | null;
   /** The model that writes fixes for the final findings, or null to write none. */
   fixModel: string | null;
+  /** A model that says whether the change can be merged with the review's findings. Null for none. */
+  mergeVerdictModel: string | null;
   /** Where the fit assessment is written. */
   fitOutPath: string;
+  /** Where the merge verdict is written. */
+  mergeVerdictOutPath: string;
   /** A recheck's plan: the earlier findings to check against the diff, which then holds only the commits since. Null for a full review. */
   recheckPath: string | null;
   /** Where a recheck writes its answers about the earlier findings. */
@@ -153,6 +157,7 @@ export function loadConfig(env: Env): Config {
   const followUpModel = env.RB_CONFIG_FOLLOW_UP?.trim() || null;
   const fitModel = env.RB_CONFIG_FIT?.trim() || null;
   const fixModel = env.RB_CONFIG_FIXES?.trim() || null;
+  const mergeVerdictModel = env.RB_CONFIG_MERGE_VERDICT?.trim() || null;
   const effort = env.RB_CONFIG_EFFORT?.trim() || null;
   const verifierEffort = env.RB_CONFIG_VERIFIER_EFFORT?.trim() || null;
   const transcriptOutPath = env.RB_TRANSCRIPT_OUT?.trim() || null;
@@ -196,7 +201,9 @@ export function loadConfig(env: Env): Config {
     minSeverity,
     fitModel,
     fixModel,
+    mergeVerdictModel,
     fitOutPath: join(dirname(outPath), "fit.json"),
+    mergeVerdictOutPath: join(dirname(outPath), "merge_verdict.json"),
     recheckPath: env.RB_RECHECK_JSON?.trim() || null,
     recheckOutPath: join(dirname(outPath), "recheck.json"),
     detailsOutPath: env.RB_DETAILS_OUT?.trim() || null,
@@ -227,6 +234,7 @@ export function describeSettings(config: Config): string {
     `min_severity=${config.minSeverity}`,
     `fit=${config.fitModel ?? "off"}`,
     `fixes=${config.fixModel ?? "off"}`,
+    `merge_verdict=${config.mergeVerdictModel ?? "off"}`,
     `effort=${config.effort ?? "default"}`,
     ...(config.verifierEffort ? [`verifier_effort=${config.verifierEffort}`] : []),
     `mode=${config.mode}`,

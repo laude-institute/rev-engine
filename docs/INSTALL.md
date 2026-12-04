@@ -46,7 +46,7 @@ You can also start a review from the Actions tab by running the workflow with a 
 
 ## What you get
 
-By default the action reviews with `anthropic/claude-opus-5.5`, comments on at most 10 findings of medium or high severity, and lists the less severe ones in a collapsed section of the summary. It also gives a short answer to whether the change belongs in the project. The summary opens with one line of merge advice, which plain rules decide from the severities and that answer.
+By default the action reviews with `anthropic/claude-opus-5.5`, comments on at most 10 findings of medium or high severity, and lists the less severe ones in a collapsed section of the summary. It also gives a short answer to whether the change belongs in the project. The summary opens with one line of merge advice, which plain rules decide from the severities and that answer. With `merge-verdict: on`, the model weighs the findings instead of the rules, and the line reads ship it, fix, then merge, or not safe to merge. The review lists the findings that block the merge.
 
 On a later review of the same pull request, the action first collects what the maintainer decided about earlier findings, and the review does not report a decided finding again unless the code gives a reason. A finding marked fixed, or a thread resolved without a reply, comes back only when the code at head shows the problem is still there. A finding marked wrong, won't fix or deferred comes back only when the code has changed in a way that makes it right. A finding that comes back names the earlier one it repeats. A decision counts when someone with write access wrote it: a reply on one of the action's comments that starts with **Fixed**, **Partly fixed**, **Won't fix**, **Deferred** or **Wrong**, a thread they resolved, or a comment that starts with `## Review evaluation` and labels findings as `must`, `valid` or `invalid`. A comment nobody answered is not a decision. The fit check also gets the maintainer's answer from the "Fit and recommendation" section of each review evaluation, so it does not raise a concern again that the maintainer already answered, and it keeps the maintainer's latest verdict unless the change has moved since. The summary says how many findings were left out this way and which earlier ones they repeated. If collecting fails, the run logs a warning and reviews as before. Separately, when an earlier comment from the action is still open and raises the same problem on the same lines in nearly the same words, the action does not comment again; it lists the finding in a collapsed part of the summary, with a link to that comment. A different problem on those lines gets its own comment.
 
@@ -60,7 +60,7 @@ The result is one comment with no comments on lines:
 - Each finding's severity, how many verifiers confirmed it, its location and the full explanation.
 - The same one line of merge advice as a human review.
 
-An agent can read the whole list and decide what to fix. There is no assessment of whether the change belongs in the project, and the `model`, `min-severity`, `max-findings`, `fit` and `time-budget` inputs do not apply.
+An agent can read the whole list and decide what to fix. There is no assessment of whether the change belongs in the project, and the `model`, `min-severity`, `max-findings`, `fit`, `merge-verdict` and `time-budget` inputs do not apply.
 
 `/review human`, or `/review` alone, runs the default review.
 
@@ -91,6 +91,7 @@ Start one automatically on a push by running the action with `mode: recheck` on 
 | `min-severity` | `medium` | The least severe findings that get a comment. One of `high`, `medium` or `low`. |
 | `max-findings` | `10` | Cap on findings that get a comment. The rest join the collapsed section. |
 | `fit` | `on` | Say whether the change belongs in the project. |
+| `merge-verdict` | `off` | Have the model weigh the findings for the merge advice, in place of the plain rules. |
 | `time-budget` | `780` | Seconds allowed for the review. |
 | `command` | `/review` | A comment starts a review only when it is this text, or this text followed by a space. The word after it, `agent` or `human`, picks the review. |
 | `mode` | `human` | The review to run when the comment names none, or when the workflow is started by hand. |
