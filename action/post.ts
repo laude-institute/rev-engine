@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { buildAgentReview, buildReview, MARKER, parseHunks, withoutLineComments, type ExistingComment, type Finding, type Fit, type MergeVerdict, type ReviewInput, type ReviewParts, type Severity } from "./comments.ts";
 import { isDecisionReply } from "./decisions.ts";
+import { buildRecheckReview, judge, type FixCheck, type PriorFinding, type ScopeCheck } from "./recheck.ts";
 
 const log = (message: string): void => console.error(`post: ${message}`);
 
@@ -130,6 +131,19 @@ try {
   const output = JSON.parse(await readFile(required("FINDINGS_PATH"), "utf8")) as { findings: Finding[]; decided?: Array<{ repeat_of?: unknown }> };
   const decided = (output.decided ?? []).flatMap((repeat) => typeof repeat.repeat_of === "string" ? [repeat.repeat_of] : []);
   const model = process.env.REVIEW_MODEL?.trim() || "a model";
+  if (process.env.REVIEW_MODE?.trim() === "recheck") {
+    // A recheck is one summary: what became of each earlier finding, and what the new commits add. Its findings
+    // are the new commits' own, since the review ran on a diff of only them.
+    const plan = JSON.parse(await readFile(required("RECHECK_PLAN_PATH"), "utf8")) as { base: string; prior: PriorFinding[]; outside?: string[] };
+    const answers = JSON.parse(await readFile(required("RECHECK_CHECKS_PATH"), "utf8")) as { checks: FixCheck[]; scope?: ScopeCheck[] };
+    const outside = plan.outside ?? [];
+    const result = judge(plan.prior, answers.checks, output.findings, outside, answers.scope ?? []);
+    const body = buildRecheckReview({ baseSha: plan.base, head, model, prior: plan.prior, checks: answers.checks, outside, scope: answers.scope ?? [], result });
+    const response = await submit({ body, comments: [] });
+    if (!response.ok) throw new Error(`posting the review failed with status ${response.status}: ${(await response.text()).slice(0, 500)}`);
+    log(`posted a recheck of ${plan.base.slice(0, 7)} on ${nwo}#${number}: ${result.clear ? "clear" : "not clear"}`);
+    process.exit(0);
+  }
   if (process.env.REVIEW_MODE?.trim() === "agent") {
     // An agent review is one summary with every finding and no line comments.
     const response = await submit(buildAgentReview({ findings: output.findings, head, model, decided }));

@@ -26,6 +26,7 @@ export interface Fit {
 export interface MergeVerdict {
   verdict: string;
   summary?: string;
+  blocking?: number[];
 }
 
 /** A review comment in the form the GitHub API takes. */
@@ -53,6 +54,65 @@ export type Hunks = Map<string, Array<[number, number]>>;
 
 /** Marks a comment as written by this action, so a later run can recognise it. */
 export const MARKER = "<!-- rev-engine-prime -->";
+
+/**
+ * A full review carries its medium, high and merge-blocking findings on a line of its own, so a later recheck can read
+ * exactly what it has to check, without parsing the summary text or its line comments.
+ */
+export const FINDINGS_PREFIX = "<!-- rev-engine-findings:";
+const FINDINGS_LINE = /^<!-- rev-engine-findings:([A-Za-z0-9+/=]+) -->[ \t]*$/m;
+/** Keeps the block well inside GitHub's size limit for a review body. */
+const MAX_FINDINGS_BLOCK_CHARS = 20_000;
+const MAX_ENCODED_TITLE_CHARS = 200;
+const MAX_ENCODED_DETAIL_CHARS = 500;
+
+export interface EncodedFindings {
+  findings: Finding[];
+  /** True when findings were left out to fit, so a recheck cannot be sure it saw them all. */
+  truncated: boolean;
+}
+
+/** The line for a review's body, or an empty string when no finding needs a recheck. */
+export function encodeFindings(findings: Finding[], blockers: ReadonlySet<Finding> = new Set()): string {
+  const serious = findings.filter((finding) => finding.severity !== "low" || blockers.has(finding));
+  if (!serious.length) return "";
+  const pack = (kept: Finding[], truncated: boolean): string => Buffer.from(JSON.stringify({ v: 1, truncated, findings: kept })).toString("base64");
+  const kept: Finding[] = [];
+  let truncated = false;
+  for (const finding of serious) {
+    const entry: Finding = {
+      file: finding.file, start_line: finding.start_line, end_line: finding.end_line, severity: finding.severity,
+      title: finding.title.slice(0, MAX_ENCODED_TITLE_CHARS), detail: finding.detail.slice(0, MAX_ENCODED_DETAIL_CHARS),
+    };
+    if (pack([...kept, entry], true).length > MAX_FINDINGS_BLOCK_CHARS) {
+      truncated = true;
+      break;
+    }
+    kept.push(entry);
+  }
+  return `${FINDINGS_PREFIX}${pack(kept, truncated)} -->`;
+}
+
+/** The findings a review's body carries, or null when it has none or the line is not well formed. */
+export function decodeFindings(body: string): EncodedFindings | null {
+  const match = body.match(FINDINGS_LINE);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(match[1]!, "base64").toString("utf8")) as { v?: unknown; truncated?: unknown; findings?: unknown };
+    if (parsed.v !== 1 || !Array.isArray(parsed.findings)) return null;
+    const findings: Finding[] = [];
+    for (const value of parsed.findings) {
+      const item = value as Record<string, unknown>;
+      if (!item || typeof item.file !== "string" || typeof item.title !== "string" || typeof item.detail !== "string") return null;
+      if (!Number.isInteger(item.start_line) || !Number.isInteger(item.end_line)) return null;
+      if (item.severity !== "high" && item.severity !== "medium" && item.severity !== "low") return null;
+      findings.push({ file: item.file, start_line: item.start_line as number, end_line: item.end_line as number, severity: item.severity, title: item.title, detail: item.detail });
+    }
+    return { findings, truncated: parsed.truncated === true };
+  } catch {
+    return null;
+  }
+}
 
 const VERDICTS: Record<string, string> = {
   fits: "It fits the project",
@@ -233,7 +293,7 @@ const FIT_QUESTION: Record<string, string> = {
 
 const MERGE_ADVICE: Record<string, string> = {
   ship_it: "ship it",
-  fix_first: "fix first",
+  fix_first: "fix, then merge",
   not_safe: "not safe to merge",
 };
 
@@ -303,6 +363,17 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
   const sections = [`### Automated review\n\n${recommendation(input.findings, input.fit, input.mergeVerdict)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks.`];
   if (input.fit) sections.push(fitSection(input.fit));
 
+  const blocking = new Set<Finding>();
+  if (input.mergeVerdict?.verdict === "fix_first" || input.mergeVerdict?.verdict === "not_safe") {
+    for (const index of input.mergeVerdict.blocking ?? []) {
+      const finding = input.findings[index];
+      if (finding) blocking.add(finding);
+    }
+  }
+  if (blocking.size) {
+    sections.push(`#### Merge blockers\n\n${[...blocking].map((finding) => `- ${finding.title} (\`${location(finding)}\`)`).join("\n")}`);
+  }
+
   const lines: string[] = [];
   if (!shown.length) lines.push(`No findings of ${level}.`);
   if (placed.length) {
@@ -329,7 +400,8 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
     lines.push(`<details>\n<summary>${count(collapsed.length, "more finding")}, ${why}</summary>\n\n${collapsed.map(listed).join("\n")}\n\n</details>`);
   }
   sections.push(`#### Findings\n\n${lines.join("\n\n")}`);
-  return { body: `${sections.join("\n\n")}\n\n${MARKER}`, comments };
+  const block = encodeFindings(input.findings, blocking);
+  return { body: `${sections.join("\n\n")}${block ? `\n\n${block}` : ""}\n\n${MARKER}`, comments };
 }
 
 /** The same review with every comment moved into the summary, for when GitHub rejects a line. */

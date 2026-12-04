@@ -123,10 +123,13 @@ export function mergeVerdictPrompt(pr: PullRequestInfo, changed: ChangedLines, d
 export function parseMergeVerdict(submission: Record<string, unknown>, findings: number, model: string): MergeVerdict | null {
   const verdict = MERGE_VERDICTS.find((known) => known === submission.verdict);
   if (!verdict) return null;
-  if (verdict === "ship_it") return { verdict, blocking: [], model };
-  const summary = typeof submission.summary === "string" ? submission.summary.trim().slice(0, MAX_SUMMARY_CHARS) : "";
+  if (!Array.isArray(submission.blocking)) return null;
+  if (verdict === "ship_it") {
+    return submission.blocking.length === 0 ? { verdict, blocking: [], model } : null;
+  }
+  const summary = typeof submission.summary === "string" ? submission.summary.trim().replace(/\s+/g, " ").slice(0, MAX_SUMMARY_CHARS) : "";
   const blocking = new Set<number>();
-  for (const id of Array.isArray(submission.blocking) ? submission.blocking : []) {
+  for (const id of submission.blocking) {
     const index = typeof id === "string" && /^F\d+$/.test(id.trim()) ? Number(id.trim().slice(1)) - 1 : -1;
     if (index >= 0 && index < findings) blocking.add(index);
   }

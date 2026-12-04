@@ -27,10 +27,10 @@ inputs:
     description: Pull request to review. Leave empty when the workflow is started by a comment on a pull request.
     default: ""
   command:
-    description: A comment starts a review only when it is this text, or this text followed by a space. "/review agent" asks for an agent review and "/review human" for a human one.
+    description: A comment starts a review only when it is this text, or this text followed by a space. "/review agent" asks for an agent review, "/review human" for a human one and "/review recheck" for a recheck of the commits since the latest full review.
     default: /review
   mode:
-    description: The review to run when the comment does not say, or when the workflow is started by hand. "human" reviews with the model below and comments on the most severe findings. "agent" reviews with a fast swarm and lists every finding in one comment, for an agent that manages the pull request.
+    description: The review to run when the comment does not say, or when the workflow is started by hand. "human" reviews with the model below and comments on the most severe findings. "agent" reviews with a fast swarm and lists every finding in one comment, for an agent that manages the pull request. "recheck" reviews only the commits pushed since the latest full review, and whether they fixed what it found; it runs only after a full review that recommended "merge and fast-follow" or "fix, then merge", and it clears the pull request or says why not.
     default: human
   agent-model:
     description: Model the swarm of an agent review uses. Its default is tuned on OpenRouter.
@@ -98,9 +98,9 @@ runs:
           number="$EVENT_NUMBER"
           # The first word after the command picks the review; any other text keeps the default.
           word=$(printf '%s' "${first#"$COMMAND"}" | awk '{print tolower($1)}')
-          case "$word" in agent|human) MODE="$word" ;; esac
+          case "$word" in agent|human|recheck) MODE="$word" ;; esac
         fi
-        case "$MODE" in agent|human) ;; *) echo "::error::mode must be agent or human"; exit 1 ;; esac
+        case "$MODE" in agent|human|recheck) ;; *) echo "::error::mode must be agent, human or recheck"; exit 1 ;; esac
         case "$number" in ''|*[!0-9]*) echo "::error::No pull request number. Set pr-number."; exit 1 ;; esac
 
         mkdir -p "$RUNNER_TEMP/rev-engine-prime/pr" "$RUNNER_TEMP/rev-engine-prime/out"
@@ -193,11 +193,55 @@ runs:
           docker build --quiet --tag rev-engine-prime:action "$GITHUB_ACTION_PATH"
         fi
 
+    # A recheck reviews only the commits pushed since the latest full review, so this works out which review that is,
+    # whether it can be rechecked, and whether the commits are small and close enough to its findings to be a fix
+    # (action/recheck.ts has the rules). When it cannot run, it says why in a comment on the pull request and skips the
+    # steps below. When it can, the diff the review reads becomes the diff of only those commits. The plan holds no
+    # model key; the reviews it reads are this action's own, posted as github-actions[bot].
+    - name: Plan the recheck
+      id: plan
+      if: steps.ask.outputs.run == 'true' && steps.ask.outputs.mode == 'recheck'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        NUMBER: ${{ steps.ask.outputs.number }}
+        HEAD: ${{ steps.ask.outputs.head }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/rev-engine-prime"
+        repo="$GITHUB_WORKSPACE/rev-engine-prime-checkout"
+        gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews?per_page=100" \
+          --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | contains("<!-- rev-engine-prime -->"))) | {id, commit_id, body}' \
+          | jq -s . > "$work/reviews.json"
+        plan() {
+          docker run --rm --entrypoint node \
+            -v "$GITHUB_ACTION_PATH/action:/agent/action:ro" -v "$work:/work" \
+            -e HEAD -e NUMSTAT_OK -e REVIEWS_PATH=/work/reviews.json -e NUMSTAT_PATH=/work/numstat.txt \
+            -e PLAN_PATH=/work/pr/recheck.json -e COMMENT_PATH=/work/comment.md \
+            rev-engine-prime:action /agent/action/recheck-plan.ts "$@"
+        }
+        base=$(plan select)
+        NUMSTAT_OK=true
+        : > "$work/numstat.txt"
+        # A full review's commit that a force push removed cannot be told apart from the new commits.
+        if [[ "$base" =~ ^[0-9a-f]{40}$ ]] && ! git -C "$repo" diff --numstat --no-renames "$base" "$HEAD" > "$work/numstat.txt" 2>/dev/null; then
+          NUMSTAT_OK=false
+        fi
+        export NUMSTAT_OK
+        plan plan
+        if [ "$(jq -r .ok "$work/pr/recheck.json")" = true ]; then
+          git -C "$repo" diff "$base" "$HEAD" > "$work/pr/diff.patch"
+          echo "go=true" >> "$GITHUB_OUTPUT"
+        else
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -F body=@"$work/comment.md" > /dev/null
+          echo "go=false" >> "$GITHUB_OUTPUT"
+        fi
+
     # The maintainer's decisions on earlier reviews of this pull request, so the review does not
     # report decided findings again. It holds the GitHub token and no model key. A failure is
     # logged as a warning and leaves no file, and the review then runs without earlier decisions.
     - name: Collect earlier decisions
-      if: steps.ask.outputs.run == 'true'
+      if: steps.ask.outputs.run == 'true' && steps.ask.outputs.mode != 'recheck'
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
@@ -214,7 +258,7 @@ runs:
           || echo "::warning::Earlier decisions not collected: the collector exited with an error"
 
     - name: Review
-      if: steps.ask.outputs.run == 'true'
+      if: steps.ask.outputs.run == 'true' && steps.plan.outputs.go != 'false'
       shell: bash
       env:
         MODEL_API_KEY: ${{ inputs.model-api-key || inputs.openrouter-api-key }}
@@ -230,8 +274,10 @@ runs:
         RB_HEAD: ${{ steps.ask.outputs.head }}
         RB_CONFIG_MODEL: ${{ inputs.model }}
         RB_CONFIG_TIME_BUDGET: ${{ inputs.time-budget }}
-        RB_CONFIG_FIT: ${{ inputs.fit == 'on' && inputs.model || '' }}
-        RB_CONFIG_MERGE_VERDICT: ${{ inputs.merge-verdict == 'on' && inputs.model || '' }}
+        # A recheck does not judge fit again: it carries the full review's verdict over.
+        RB_CONFIG_FIT: ${{ inputs.fit == 'on' && steps.ask.outputs.mode != 'recheck' && inputs.model || '' }}
+        RB_RECHECK_JSON: ${{ steps.ask.outputs.mode == 'recheck' && '/work/pr/recheck.json' || '' }}
+        RB_CONFIG_MERGE_VERDICT: ${{ inputs.merge-verdict == 'on' && steps.ask.outputs.mode == 'human' && inputs.model || '' }}
         MODE: ${{ steps.ask.outputs.mode }}
         AGENT_MODEL: ${{ inputs.agent-model }}
       run: |
@@ -264,7 +310,7 @@ runs:
           -v "$RUNNER_TEMP/rev-engine-prime/pr:/work/pr:ro" \
           -v "$RUNNER_TEMP/rev-engine-prime/out:/work/out" \
           -e MODEL_API_KEY -e RB_MODEL_BASE_URL -e RB_MODEL_API -e RB_MODEL_EXTRA_BODY -e RB_MODEL_EXTRA_BODY_BY_MODEL -e RB_NWO -e RB_PR_NUMBER -e RB_BASE -e RB_HEAD \
-          -e RB_CONFIG_MODEL -e RB_CONFIG_TIME_BUDGET -e RB_CONFIG_FIT -e RB_CONFIG_MERGE_VERDICT -e RB_DETAILS_OUT=/work/out/details.json \
+          -e RB_CONFIG_MODEL -e RB_CONFIG_TIME_BUDGET -e RB_CONFIG_FIT -e RB_CONFIG_MERGE_VERDICT -e RB_RECHECK_JSON -e RB_DETAILS_OUT=/work/out/details.json \
           -e RB_REPO=/work/repo -e RB_DIFF=/work/pr/diff.patch -e RB_PR_JSON=/work/pr/pr.json -e RB_PRIOR_JSON=/work/pr/prior.json \
           -e RB_OUT=/work/out/findings.json -e RB_ATTEMPT=1 \
           rev-engine-prime:action
@@ -272,7 +318,7 @@ runs:
     # Keep the findings with their severities and kinds, so a review can later be
     # turned into an eval case with evals/add.ts. They hold nothing the posted review does not.
     - name: Save the review
-      if: steps.ask.outputs.run == 'true' && !cancelled()
+      if: steps.ask.outputs.run == 'true' && steps.plan.outputs.go != 'false' && !cancelled()
       uses: actions/upload-artifact@v4
       with:
         name: rev-engine-prime-pr-${{ steps.ask.outputs.number }}
@@ -282,7 +328,7 @@ runs:
     # The posting script runs in the same image so the runner needs no Node of its own.
     # It gets the GitHub token and no model key; the review above gets the model key and no GitHub token.
     - name: Post the review
-      if: steps.ask.outputs.run == 'true'
+      if: steps.ask.outputs.run == 'true' && steps.plan.outputs.go != 'false'
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
@@ -293,6 +339,8 @@ runs:
         RB_HEAD: ${{ steps.ask.outputs.head }}
         REVIEW_MODEL: ${{ steps.ask.outputs.mode == 'agent' && format('a swarm of {0} agents', inputs.agent-model) || inputs.model }}
         REVIEW_MODE: ${{ steps.ask.outputs.mode }}
+        RECHECK_PLAN_PATH: /work/pr/recheck.json
+        RECHECK_CHECKS_PATH: /work/out/recheck.json
         MIN_SEVERITY: ${{ inputs.min-severity }}
         MAX_COMMENTS: ${{ inputs.max-findings }}
       run: |
@@ -300,6 +348,6 @@ runs:
         docker run --rm --entrypoint node \
           -v "$GITHUB_ACTION_PATH/action:/agent/action:ro" \
           -v "$RUNNER_TEMP/rev-engine-prime:/work:ro" \
-          -e GITHUB_TOKEN -e GITHUB_API_URL -e GITHUB_GRAPHQL_URL -e RB_NWO -e RB_PR_NUMBER -e RB_HEAD -e REVIEW_MODEL -e REVIEW_MODE -e MIN_SEVERITY -e MAX_COMMENTS \
+          -e GITHUB_TOKEN -e GITHUB_API_URL -e GITHUB_GRAPHQL_URL -e RB_NWO -e RB_PR_NUMBER -e RB_HEAD -e REVIEW_MODEL -e REVIEW_MODE -e MIN_SEVERITY -e MAX_COMMENTS -e RECHECK_PLAN_PATH -e RECHECK_CHECKS_PATH \
           -e FINDINGS_PATH=/work/out/details.json -e FIT_PATH=/work/out/fit.json -e MERGE_VERDICT_PATH=/work/out/merge_verdict.json -e DIFF_PATH=/work/pr/diff.patch \
           rev-engine-prime:action /agent/action/post.ts

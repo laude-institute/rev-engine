@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { parseMergeVerdict } from "../src/merge-verdict.ts";
+import { readBaseReview } from "../action/recheck.ts";
 import { textSimilarity } from "../src/findings.ts";
 import { buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation, commentBody, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
 
@@ -118,12 +120,35 @@ test("gives the reviewer's merge verdict as the merge advice when there is one",
   const high = [finding("a", 1, 1, "high"), finding("a", 2, 2, "medium")];
   const fix = { verdict: "fix_first", summary: "The stored format cannot be changed later." };
   assert.equal(recommendation(high, fits, { verdict: "ship_it" }), "**Recommendation: ship it.** Nothing the review found has to be fixed first.");
-  assert.equal(recommendation([finding("a", 1, 1, "low")], null, fix), "**Recommendation: fix first.** The stored format cannot be changed later.");
+  assert.equal(recommendation([finding("a", 1, 1, "low")], null, fix), "**Recommendation: fix, then merge.** The stored format cannot be changed later.");
   assert.equal(recommendation(high, null, { verdict: "not_safe", summary: "The migration fails on deploy." }), "**Recommendation: not safe to merge.** The migration fails on deploy.");
   assert.match(recommendation(high, null, { verdict: "hold", summary: "x" }), /Recommendation: fix, then merge\.\*\* 1 high severity finding should be fixed first\./);
   // A question about whether the change belongs still comes first.
   assert.match(recommendation(high, { ...fits, verdict: "does_not_fit" }, fix), /needs a maintainer's decision\.\*\* The change may not belong in the project, and 1 high severity finding should be fixed in any case\.$/);
-  assert.match(buildReview({ ...base, findings: [finding("src/a.ts", 11, 12)], mergeVerdict: fix }).body, /^### Automated review\n\n\*\*Recommendation: fix first\.\*\* The stored format cannot be changed later\.\n\nReviewed commit/);
+  assert.match(buildReview({ ...base, findings: [finding("src/a.ts", 11, 12)], mergeVerdict: fix }).body, /^### Automated review\n\n\*\*Recommendation: fix, then merge\.\*\* The stored format cannot be changed later\.\n\nReviewed commit/);
+});
+
+test("a contradictory approval keeps the severity-based recommendation", () => {
+  const findings = [finding("src/a.ts", 11, 12, "high")];
+  const verdict = parseMergeVerdict({ verdict: "ship_it", blocking: ["F1"] }, findings.length, "vendor/model");
+  assert.match(recommendation(findings, null, verdict), /Recommendation: fix, then merge/);
+});
+
+test("a low-severity blocker is visible and eligible for recheck", () => {
+  const blocker = { ...finding("src/a.ts", 11, 12, "low"), title: "Keep the existing stored format" };
+  const optional = { ...finding("src/a.ts", 42, 42, "low"), title: "Clarify the documentation" };
+  const fit = { verdict: "fits", summary: "", reasons: [] };
+  const mergeVerdict = { verdict: "fix_first", summary: "Existing records must remain readable.", blocking: [1] };
+  const parts = buildReview({ ...base, fit, findings: [optional, blocker], mergeVerdict });
+  assert.equal(parts.comments.length, 0);
+  assert.match(parts.body, /#### Merge blockers\n\n- Keep the existing stored format .*src\/a.ts:11-12/);
+  assert.deepEqual(readBaseReview({ id: 1, body: parts.body, commit_id: base.head }), {
+    ok: true, kind: "fix-then-merge", commit: base.head,
+    findings: [{
+      file: blocker.file, start_line: blocker.start_line, end_line: blocker.end_line,
+      severity: blocker.severity, title: blocker.title, detail: blocker.detail,
+    }],
+  });
 });
 
 test("gives merge advice from the findings and the fit assessment", () => {

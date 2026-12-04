@@ -52,6 +52,7 @@ The benchmark publishes all 219 pull requests and their expected findings. That 
 | `src/claude-cli.ts` | Checks that claude is installed and signed in, and reads the claude-code engine's and the fallback's settings, shared by the review and the local runner's doctor. |
 | `src/prior.ts` | Reads those earlier decisions and writes the prompt sections that carry them. |
 | `src/fixes.ts` | Optional replacement text for small fixes, written only to the details output. |
+| `src/recheck.ts` | A recheck's model pass: whether the commits since a full review fixed what it found. The rules that turn its answers into a verdict are in `action/recheck.ts`. |
 | `src/fit.ts` | The optional assessment of whether a change belongs in the project. |
 | `src/merge-verdict.ts` | The optional verdict on whether to merge with the review's findings, fix some first, or fix them afterwards. |
 | `action.yml` | The GitHub Action that reviews a pull request when a maintainer asks. |

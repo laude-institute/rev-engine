@@ -17,7 +17,8 @@ test("accepts a well-formed merge verdict and gives the blocking findings as pos
 
 test("a ship_it holds the merge for nothing and gives no summary", () => {
   assert.deepEqual(parseMergeVerdict({ verdict: "ship_it", blocking: [] }, 2, "m"), { verdict: "ship_it", blocking: [], model: "m" });
-  assert.deepEqual(parseMergeVerdict({ verdict: "ship_it", summary: "All optional.", blocking: ["F1"] }, 2, "m"), { verdict: "ship_it", blocking: [], model: "m" });
+  assert.deepEqual(parseMergeVerdict({ verdict: "ship_it", summary: "All optional.", blocking: ["F1"] }, 2, "m"), null);
+  assert.equal(parseMergeVerdict({ verdict: "ship_it" }, 2, "m"), null);
 });
 
 test("rejects a verdict that is unknown, or holds the merge without a summary or a finding of the list", () => {
