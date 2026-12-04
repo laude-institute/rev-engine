@@ -96,6 +96,7 @@ other settings in [SETTINGS.md](SETTINGS.md).
 | `--max-turns` | `RB_CONFIG_MAX_TURNS` |
 | `--effort` | `RB_CONFIG_EFFORT` |
 | `--fit` | `RB_CONFIG_FIT` |
+| `--merge-verdict` | `RB_CONFIG_MERGE_VERDICT` |
 
 Settings come from the runner's own `src/config.ts` and the optional swarm
 module, which belong to the reviewer it executes, rather than the repository
@@ -120,7 +121,8 @@ Other flags:
   The default is `none`; there is no automatic GitHub decision collection.
 - `--pr-number <number>` sets the metadata number for branch mode, defaulting
   to 1. PR mode uses its positional number.
-- `--json` prints machine-readable findings, decisions and any fit assessment.
+- `--json` prints machine-readable findings, decisions and any fit assessment and
+  merge verdict.
 - `--fail-on high|medium|low` exits 2 on findings at or above that severity.
 - `--quiet` suppresses the reviewer's progress on stderr.
 - `--dry-run` prints the prepared environment without calling a model.
@@ -130,8 +132,8 @@ Other flags:
 
 Each run writes to a unique directory under the runner's ignored `runs/local/`.
 It contains the exact patch, PR metadata, findings, ranked details, context
-records and the reviewer's log. A requested fit assessment is saved and included
-in the terminal or JSON report. Logs are written as the reviewer runs.
+records and the reviewer's log. A requested fit assessment or merge verdict is saved and
+included in the terminal or JSON report. Logs are written as the reviewer runs.
 
 Exit codes are 0 when a review was produced, 1 for a failed review or tool
 invocation, 2 for misuse or a reached severity threshold, 130 for SIGINT and

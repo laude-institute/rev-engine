@@ -99,9 +99,11 @@ test("the log names each finding verification dropped", async () => {
 });
 
 /** A reviewer that proposes the given findings, and verifiers that answer each check in turn with the given verdicts. */
-function checked(findings: unknown[], checks: Array<Array<{ id: string; verdict: string }> | Error>): { chat: Chat; asked: string[][] } {
+function checked(findings: unknown[], checks: Array<Array<{ id: string; verdict: string }> | Error>): { chat: Chat; asked: string[][]; efforts: Array<string | undefined> } {
   const asked: string[][] = [];
+  const efforts: Array<string | undefined> = [];
   const chat: Chat = async (request) => {
+    efforts.push(request.effort);
     const verifying = request.tools.some((tool) => tool.function.name === "submit_verdicts");
     if (!verifying) return { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "submit_review", arguments: JSON.stringify({ findings }) } }] };
     const prompt = request.messages.map((message) => (typeof message.content === "string" ? message.content : "")).join("\n");
@@ -110,7 +112,7 @@ function checked(findings: unknown[], checks: Array<Array<{ id: string; verdict:
     if (!answer || answer instanceof Error) throw answer ?? new Error("no more checks expected");
     return { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "submit_verdicts", arguments: JSON.stringify({ verdicts: answer }) } }] };
   };
-  return { chat, asked };
+  return { chat, asked, efforts };
 }
 
 test("a rejected finding that is severe enough is checked again, and stays rejected only when rejected twice", async () => {
@@ -131,7 +133,9 @@ test("a rejected finding that is severe enough is checked again, and stays rejec
   // With it, the second check sees only the rejected findings of medium severity or above, and overturns one.
   const twice = checked(proposed, [first, [{ id: "s1-01", verdict: "confirmed" }, { id: "s1-02", verdict: "rejected" }, { id: "s1-03", verdict: "confirmed" }]]);
   const logs: string[] = [];
-  const outcome = await review(configFor({ RB_CONFIG_RECHECK: "medium" }), twice.chat, (message) => logs.push(message));
+  const outcome = await review(configFor({ RB_CONFIG_RECHECK: "medium", RB_CONFIG_EFFORT: "high", RB_CONFIG_VERIFIER_EFFORT: "low" }), twice.chat, (message) => logs.push(message));
+  assert.deepEqual(twice.efforts, [undefined, "low", "low"]);
+  assert.ok(outcome.context.readers.some(({ caller }) => caller.startsWith("verifier second check (")));
   assert.deepEqual(twice.asked.map((ids) => [...new Set(ids)].sort()), [["s1-01", "s1-02", "s1-03"], ["s1-01", "s1-02"]]);
   assert.equal(outcome.findings.length, 1);
   assert.match(outcome.findings[0]!.message, /Wrong value/);
@@ -154,6 +158,24 @@ test("a second check that fails leaves the first verdicts as they are", async ()
   assert.equal(outcome.findings.length, 1);
   assert.equal(outcome.verified, true);
   assert.ok(logs.some((line) => line.startsWith("recheck failed, keeping the first verdicts: ")), logs.join("\n"));
+});
+
+test("the verification pass runs at its own effort when one is set, and the review at the engine's", async () => {
+  const finding = { file: "a.ts", start_line: 2, end_line: 2, severity: "low", kind: "maintainability", title: "Unused", detail: "b is never read." };
+  const asked = async (env: Record<string, string>): Promise<Array<[string, string | undefined]>> => {
+    const efforts: Array<[string, string | undefined]> = [];
+    const chat: Chat = async (request) => {
+      const verifying = request.tools.some((tool) => tool.function.name === "submit_verdicts");
+      efforts.push([verifying ? "verifier" : "review", request.effort]);
+      const args = verifying ? { verdicts: [{ id: "s1-01", verdict: "confirmed" }] } : { findings: [finding] };
+      const name = verifying ? "submit_verdicts" : "submit_review";
+      return { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+    };
+    await review(configFor(env), chat, () => {});
+    return efforts;
+  };
+  assert.deepEqual(await asked({ RB_CONFIG_EFFORT: "high", RB_CONFIG_VERIFIER_EFFORT: "low" }), [["review", undefined], ["verifier", "low"]]);
+  assert.deepEqual(await asked({ RB_CONFIG_EFFORT: "high" }), [["review", undefined], ["verifier", undefined]]);
 });
 
 test("the naive baseline makes one call with no tools but the submit tool", async () => {
@@ -274,4 +296,68 @@ test("fix suggestions do not start inside the submission-only window", async () 
   assert.equal(reviews(), 1);
   assert.equal(outcome.fixes, undefined);
   assert.ok(logs.includes("fixes skipped: too little time is left"));
+});
+
+/** A model that answers each pass by the tool it is asked to submit with, and records the passes. */
+function passes(answers: Record<string, unknown>): { chat: Chat; calls: string[] } {
+  const calls: string[] = [];
+  const chat: Chat = async (request) => {
+    const name = request.tools.at(-1)!.function.name;
+    calls.push(name);
+    const args = answers[name];
+    if (args === undefined) throw new Error(`no answer for ${name}`);
+    return { role: "assistant", tool_calls: [{ id: name, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+  };
+  return { chat, calls };
+}
+
+const UNUSED = { file: "a.ts", start_line: 2, end_line: 2, severity: "low", kind: "maintainability", title: "Unused", detail: "b is never read." };
+
+test("the merge verdict weighs the final findings beside the fixes and the fit assessment, and changes none", async () => {
+  const { chat, calls } = passes({
+    submit_review: { findings: [UNUSED] },
+    submit_fixes: { fixes: [] },
+    submit_fit: { verdict: "fits", summary: "Fits.", reasons: [] },
+    submit_merge_verdict: { verdict: "fix_first", summary: "The export is part of the public interface.", blocking: ["F1"] },
+  });
+  const logs: string[] = [];
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_FIXES: "test/fix", RB_CONFIG_FIT: "test/fit", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_TIME_BUDGET: "600" }), chat, (line) => logs.push(line));
+  assert.deepEqual([...calls].sort(), ["submit_fit", "submit_fixes", "submit_merge_verdict", "submit_review"]);
+  assert.deepEqual(outcome.mergeVerdict, { verdict: "fix_first", summary: "The export is part of the public interface.", blocking: [0], model: "test/judge" });
+  assert.equal(outcome.findings.length, 1);
+  assert.equal(outcome.ranked[0]?.title, "Unused");
+  assert.equal(outcome.fit?.verdict, "fits");
+  assert.ok(logs.includes("merge verdict (test/judge): fix_first"));
+  assert.ok(outcome.context.readers.some((reader) => reader.caller === "merge verdict (test/judge)"));
+});
+
+test("a review with no findings asks for no merge verdict", async () => {
+  const { chat, calls } = passes({ submit_review: { findings: [] } });
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_RETRY_EMPTY: "off" }), chat, () => {});
+  assert.deepEqual(calls, ["submit_review"]);
+  assert.equal(outcome.mergeVerdict, undefined);
+});
+
+test("a merge verdict that fails or is unusable leaves the review as it was", async () => {
+  const failing = passes({ submit_review: { findings: [UNUSED] } });
+  const logs: string[] = [];
+  const failed = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge" }), failing.chat, (line) => logs.push(line));
+  assert.equal(failed.findings.length, 1);
+  assert.equal(failed.mergeVerdict, undefined);
+  assert.ok(logs.some((line) => line.startsWith("merge verdict (test/judge) failed: ")));
+
+  const unusable = passes({ submit_review: { findings: [UNUSED] }, submit_merge_verdict: { verdict: "fix_first", summary: "Something else is wrong.", blocking: ["F7"] } });
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge" }), unusable.chat, (line) => logs.push(line));
+  assert.equal(outcome.findings.length, 1);
+  assert.equal(outcome.mergeVerdict, undefined);
+  assert.ok(logs.includes("merge verdict (test/judge): the submission had no usable verdict"));
+});
+
+test("the merge verdict is skipped when too little time is left", async () => {
+  const { chat, calls } = passes({ submit_review: { findings: [UNUSED] } });
+  const logs: string[] = [];
+  const outcome = await review(configFor({ RB_CONFIG_VERIFY: "off", RB_CONFIG_MERGE_VERDICT: "test/judge", RB_CONFIG_TIME_BUDGET: "120" }), chat, (line) => logs.push(line));
+  assert.deepEqual(calls, ["submit_review"]);
+  assert.equal(outcome.mergeVerdict, undefined);
+  assert.ok(logs.includes("merge verdict skipped: too little time is left"));
 });

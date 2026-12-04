@@ -1,12 +1,14 @@
 // Container entry point: review the mounted pull request and write the findings file.
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { describeSettings, loadConfig, type Config } from "./config.ts";
 import { claudeCodeChat, claudeCodeProblem, claudeLoginProblem } from "./claude-code.ts";
 import { createChat, emptyUsage, formatCost, roundedCost, type Chat, type ChatMessage, type Usage } from "./llm.ts";
 import type { OutputFinding } from "./findings.ts";
 import { naiveReview } from "./naive.ts";
-import { review } from "./review.ts";
+import { loadPullRequest, review } from "./review.ts";
+import { checkFixes, type PriorFinding } from "./recheck.ts";
+import { Workspace } from "./tools.ts";
 
 const log = (message: string): void => console.error(`agent: ${message}`);
 
@@ -50,8 +52,9 @@ if (problem) {
   // Every pass runs on the fallback model, so the seats, logs and usage name that model.
   const model = config.fallback!.model;
   config = {
-    ...config, models: config.models.map(() => model), verifierModel: model, effort: null,
+    ...config, models: config.models.map(() => model), verifierModel: model, effort: null, verifierEffort: null,
     followUpModel: config.followUpModel && model, fitModel: config.fitModel && model, fixModel: config.fixModel && model,
+    mergeVerdictModel: config.mergeVerdictModel && model,
   };
   log(`settings on the fallback: ${describeSettings(config)}`);
 }
@@ -129,7 +132,19 @@ try {
   }
   // The swarm is a prototype kept outside src, so it is loaded only when it is turned on.
   const swarmReview = config.swarm ? (await import("../experiments/prototypes/swarm/review.ts")).swarmReview : null;
-  const outcome = await (swarmReview ?? (config.naive ? naiveReview : review))(config, chat, log);
+  // A recheck also answers whether the commits since the full review fixed what it found. That runs beside the
+  // review of the commits, which is the ordinary review on a diff of only them. A failed answer fails the run: a
+  // recheck that cannot say whether the findings were fixed must not clear anything.
+  const recheck = config.recheckPath ? JSON.parse(await readFile(config.recheckPath, "utf8")) as { base: string; head: string; prior: PriorFinding[]; outside?: string[] } : null;
+  const fixChecks = recheck ? (async () => {
+    const workspace = new Workspace(config.repoDir, config.diffPath, config.base);
+    return checkFixes({
+      chat, model: config.verifierModel, pr: await loadPullRequest(config), prior: recheck.prior, outside: recheck.outside ?? [], workspace,
+      deadline: started + config.budgetMs * 0.92, maxTurns: config.maxTurns, log,
+    });
+  })() : null;
+  const [outcome, checks] = await Promise.all([(swarmReview ?? (config.naive ? naiveReview : review))(config, chat, log), fixChecks]);
+  if (recheck && checks) await writeFile(config.recheckOutPath, `${JSON.stringify({ base: recheck.base, head: recheck.head, checks: checks.checks, scope: checks.scope }, null, 2)}\n`);
   await write(outcome.findings);
   if (config.detailsOutPath) {
     const details = outcome.ranked.map((candidate, index) => {
@@ -146,6 +161,7 @@ try {
     await writeFile(config.detailsOutPath, `${JSON.stringify({ findings: details, ...(decided.length ? { decided } : {}) }, null, 2)}\n`);
   }
   if (outcome.fit) await writeFile(config.fitOutPath, `${JSON.stringify(outcome.fit, null, 2)}\n`);
+  if (outcome.mergeVerdict) await writeFile(config.mergeVerdictOutPath, `${JSON.stringify(outcome.mergeVerdict, null, 2)}\n`);
   if (config.contextOutPath) {
     const context = { nwo: config.nwo, pr_number: config.prNumber, head: config.head, diff_in_prompt: outcome.context.diffInPrompt, readers: outcome.context.readers };
     await writeFile(config.contextOutPath, `${JSON.stringify(context)}\n`);

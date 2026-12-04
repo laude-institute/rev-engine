@@ -66,6 +66,7 @@ test("reads the reviewer settings from RB_CONFIG variables", () => {
     RB_CONFIG_VERIFIER: "vendor/three",
     RB_CONFIG_VERIFY: "strict",
     RB_CONFIG_EFFORT: "high",
+    RB_CONFIG_VERIFIER_EFFORT: "low",
     RB_CONFIG_MAX_FINDINGS: "10",
     RB_CONFIG_TIME_BUDGET: "600",
   });
@@ -73,8 +74,11 @@ test("reads the reviewer settings from RB_CONFIG variables", () => {
   assert.equal(config.endpoint!.baseUrl, "https://example.com/v1");
   assert.deepEqual(config.models, ["vendor/one", "vendor/two"]);
   assert.equal(config.verifierModel, "vendor/three");
+  assert.equal(config.verifierEffort, "low");
+  assert.equal(loadConfig(BASE).verifierEffort, null);
   const settings = describeSettings(config);
-  for (const value of ["vendor/one,vendor/two", "vendor/three", "strict", "high", "10", "600"]) assert.ok(settings.includes(value), value);
+  for (const value of ["vendor/one,vendor/two", "vendor/three", "strict", "effort=high", "verifier_effort=low", "10", "600"]) assert.ok(settings.includes(value), value);
+  assert.ok(!describeSettings(loadConfig(BASE)).includes("verifier_effort"));
   assert.ok(!settings.includes("test-key"));
 });
 
@@ -127,10 +131,11 @@ test("the claude-code engine takes a Claude Code login and Claude models only", 
   const { RB_CONFIG_MODEL: _model, ...noModel } = CLAUDE;
   assert.throws(() => loadConfig(noModel), /needs RB_CONFIG_MODEL set to a Claude model/);
   assert.throws(() => loadConfig({ ...CLAUDE, RB_CONFIG_MODEL: "opus,openai/gpt-6-luna" }), /Claude models only, not openai\/gpt-6-luna/);
-  for (const name of ["RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES"]) {
+  for (const name of ["RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES", "RB_CONFIG_MERGE_VERDICT"]) {
     assert.throws(() => loadConfig({ ...CLAUDE, [name]: "vendor/other" }), /Claude models only, not vendor\/other/, name);
   }
   assert.throws(() => loadConfig({ ...CLAUDE, RB_CONFIG_EFFORT: "minimal" }), /RB_CONFIG_EFFORT to be one of low, medium, high, xhigh, max/);
+  assert.throws(() => loadConfig({ ...CLAUDE, RB_CONFIG_VERIFIER_EFFORT: "minimal" }), /RB_CONFIG_VERIFIER_EFFORT to be one of low, medium, high, xhigh, max/);
   assert.equal(loadConfig({ ...CLAUDE, RB_TRANSCRIPT_OUT: "/work/out/transcript.json" }).transcriptOutPath, "/work/out/transcript.json");
   assert.equal(describeSettings(loadConfig({ ...CLAUDE, RB_CONFIG_NAIVE: "on" })), "naive=on model=anthropic/claude-opus-5.5 mode=human max_findings=25 time_budget=780 engine=claude-code");
   assert.throws(() => loadConfig({ ...CLAUDE, RB_CONFIG_SWARM: "on" }), /does not support RB_CONFIG_SWARM/);
@@ -175,9 +180,19 @@ test("fixes are written only when a model is named for them", () => {
   assert.equal(loadConfig({ ...BASE, RB_CONFIG_FIXES: " vendor/fixer " }).fixModel, "vendor/fixer");
 });
 
+test("a merge verdict is asked for only when a model is named for it", () => {
+  const off = loadConfig(BASE);
+  assert.equal(off.mergeVerdictModel, null);
+  assert.ok(describeSettings(off).includes("fixes=off merge_verdict=off"));
+  const on = loadConfig({ ...BASE, RB_CONFIG_MERGE_VERDICT: " vendor/judge " });
+  assert.equal(on.mergeVerdictModel, "vendor/judge");
+  assert.equal(on.mergeVerdictOutPath, "/work/out/merge_verdict.json");
+  assert.ok(describeSettings(on).includes("merge_verdict=vendor/judge"));
+});
+
 test("Claude Code rejects incompatible bare model names in every pass", () => {
   const env = { ...BASE, RB_CONFIG_ENGINE: "claude-code", RB_CONFIG_MODEL: "opus", CLAUDE_CODE_OAUTH_TOKEN: "token" };
-  for (const name of ["RB_CONFIG_MODEL", "RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES"]) {
+  for (const name of ["RB_CONFIG_MODEL", "RB_CONFIG_VERIFIER", "RB_CONFIG_FOLLOW_UP", "RB_CONFIG_FIT", "RB_CONFIG_FIXES", "RB_CONFIG_MERGE_VERDICT"]) {
     assert.throws(() => loadConfig({ ...env, [name]: "gpt-6-luna" }), /Claude models only/, name);
   }
   for (const model of ["opus", "sonnet", "haiku", "default", "best", "fable", "opusplan", "opus[1m]", "claude-sonnet-4-6", "anthropic/claude-opus-5.5"]) {

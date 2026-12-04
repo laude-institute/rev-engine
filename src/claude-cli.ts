@@ -20,11 +20,13 @@ export function engineProblem(env: Record<string, string | undefined>): string |
   if (!env.RB_CONFIG_MODEL?.trim()) return `${only} needs RB_CONFIG_MODEL set to a Claude model, such as anthropic/claude-opus-5.5 or opus`;
   // The verifier defaults to the first seat's model.
   const models = seatsOf(env.RB_CONFIG_MODEL).map((seat) => seat.model);
-  const passes = [...models, env.RB_CONFIG_VERIFIER, env.RB_CONFIG_FOLLOW_UP, env.RB_CONFIG_FIT, env.RB_CONFIG_FIXES].map((model) => model?.trim());
+  const passes = [...models, env.RB_CONFIG_VERIFIER, env.RB_CONFIG_FOLLOW_UP, env.RB_CONFIG_FIT, env.RB_CONFIG_FIXES, env.RB_CONFIG_MERGE_VERDICT].map((model) => model?.trim());
   const other = passes.find((model) => model && !/^(?:(?:anthropic\/)?claude-[a-z0-9.-]+(?:\[1m\])?|(?:opus|sonnet|haiku|fable)(?:\[1m\])?|default|best|opusplan)$/.test(model));
   if (other) return `${only} runs Claude models only, not ${other}`;
-  const effort = env.RB_CONFIG_EFFORT?.trim();
-  if (effort && !CLAUDE_CODE_EFFORTS.includes(effort)) return `${only} needs RB_CONFIG_EFFORT to be one of ${CLAUDE_CODE_EFFORTS.join(", ")}`;
+  for (const name of ["RB_CONFIG_EFFORT", "RB_CONFIG_VERIFIER_EFFORT"]) {
+    const effort = env[name]?.trim();
+    if (effort && !CLAUDE_CODE_EFFORTS.includes(effort)) return `${only} needs ${name} to be one of ${CLAUDE_CODE_EFFORTS.join(", ")}`;
+  }
   return null;
 }
 

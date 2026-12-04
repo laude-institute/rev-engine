@@ -164,6 +164,21 @@ export function priorFitSection(prior: PriorDecisions | null | undefined): strin
 ${answers.join("\n\n")}`;
 }
 
+/**
+ * What the maintainer decided on earlier reviews, for the merge verdict. Null when nothing
+ * was decided, so the verdict's prompt is unchanged.
+ */
+export function priorMergeSection(prior: PriorDecisions | null | undefined): string | null {
+  if (!prior?.entries.length) return null;
+  return `Earlier reviews of this pull request reported the findings below, and the maintainer decided each one. They are not findings of this review, and they are not yours to weigh again.
+
+- A finding decided as won't fix, deferred or wrong is settled. Do not hold the merge for it, or for the same problem said in other words.
+- A finding of this review that says it is an earlier finding come back is open like any other: weigh it as it stands at head.
+- The decisions show what this maintainer fixes before a merge and what they leave for later. Let that guide you where a finding of this review is of the same sort.
+
+${entriesBlock(prior)}`;
+}
+
 /** The verifier's version: it marks repeats and judges, from the code, whether a repeat may stay. */
 export function priorDecisionsVerifierSection(prior: PriorDecisions): string {
   return `Earlier reviews of this pull request reported the findings below, and the maintainer decided each one. Their lines may have moved.

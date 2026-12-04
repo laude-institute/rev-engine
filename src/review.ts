@@ -5,6 +5,7 @@ import { runAgent, type SecondLook } from "./agent.ts";
 import type { Config, SecondLookMode } from "./config.ts";
 import { pickDesignDocs } from "./docs.ts";
 import { assessFit, type FitAssessment } from "./fit.ts";
+import { assessMerge, type MergeVerdict } from "./merge-verdict.ts";
 import {
   applyVerdicts,
   type ChangedLines,
@@ -53,6 +54,8 @@ const MIN_VERIFY_MS = 60_000;
 const MIN_FOLLOW_UP_MS = 150_000;
 /** The fit assessment needs time to read the project's documents and to write its answer. */
 const MIN_FIT_MS = 150_000;
+/** The merge verdict needs time to read the code behind a finding it would hold the merge for. */
+const MIN_MERGE_VERDICT_MS = 150_000;
 /** Writing fixes needs time to read the code around each finding. */
 const MIN_FIX_MS = 150_000;
 const MAX_INDEXED_FILES = 20_000;
@@ -159,6 +162,8 @@ export interface ReviewOutcome {
   ranked: Candidate[];
   /** Whether the change belongs in the project, when that was asked for and answered. */
   fit: FitAssessment | null;
+  /** Whether to merge with these findings, when that was asked for and answered. */
+  mergeVerdict?: MergeVerdict | null;
   /** For each ranked finding, the fix that was written for it, or null. Absent when no fixes were asked for. */
   fixes?: Array<Fix | null>;
   /** What each model read, so a run can show whether the review had enough context. */
@@ -317,6 +322,7 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
         chat, model: config.verifierModel, system: VERIFIER_SYSTEM,
         prompt: verifierPrompt(pr, changed, diff, survivors, decisions), workspace, submit: decisions ? submitVerdictsWithPrior : submitVerdicts,
         deadline: finishDeadline, maxTurns: config.maxTurns, log, caller: `verifier (${config.verifierModel})`,
+        ...(config.verifierEffort ? { effort: config.verifierEffort } : {}),
       });
       const before = survivors;
       const verdicts = new Map(parseVerdicts(submission.verdicts).map((verdict) => [verdict.id, verdict]));
@@ -325,13 +331,14 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
       // that check rejects it too. A second check that fails leaves the first verdicts as they are.
       const doubted = config.recheck ? atLeast(survivors.filter((candidate) => verdicts.get(candidate.id)?.verdict === "rejected"), config.recheck) : [];
       if (doubted.length && finishDeadline - Date.now() >= MIN_VERIFY_MS) {
-        const caller = `recheck (${config.verifierModel})`;
+        const caller = `verifier second check (${config.verifierModel})`;
         try {
           const again = await runAgent({
             chat, model: config.verifierModel, system: VERIFIER_SYSTEM,
             prompt: verifierPrompt(pr, changed, diff, doubted, decisions), submit: decisions ? submitVerdictsWithPrior : submitVerdicts,
             workspace: track(caller, new Workspace(config.repoDir, config.diffPath, config.base)),
             deadline: finishDeadline, maxTurns: config.maxTurns, log, caller,
+            ...(config.verifierEffort ? { effort: config.verifierEffort } : {}),
           });
           const kept = parseVerdicts(again.verdicts).filter((verdict) => verdict.verdict !== "rejected" && doubted.some((candidate) => candidate.id === verdict.id));
           for (const verdict of kept) verdicts.set(verdict.id, verdict);
@@ -370,6 +377,19 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
   logDropped("cap", survivors, ranked, log, () => `beyond the cap of ${config.maxFindings}`);
   const findings = ranked.map((candidate) => toOutput(candidate, config.agent));
 
+  // The merge verdict runs beside the fixes and the fit assessment, so it takes no time
+  // from them. It never touches the findings.
+  let weighing: Promise<MergeVerdict | null> | null = null;
+  const verdictDeadline = started + config.budgetMs;
+  if (config.mergeVerdictModel && ranked.length && verdictDeadline - Date.now() >= MIN_MERGE_VERDICT_MS) {
+    weighing = assessMerge({
+      chat, model: config.mergeVerdictModel, pr, changed, diff, rules, findings: ranked, prior, deadline: verdictDeadline,
+      maxTurns: config.maxTurns, log, workspace: track(`merge verdict (${config.mergeVerdictModel})`, new Workspace(config.repoDir, config.diffPath, config.base)),
+    });
+  } else if (config.mergeVerdictModel && ranked.length) {
+    log("merge verdict skipped: too little time is left");
+  }
+
   // Fixes are written for the final findings, in the time the review left over. They never touch the findings.
   let fixes: Array<Fix | null> | undefined;
   const fixDeadline = started + config.budgetMs - (config.fitModel ? MIN_FIT_MS + 1_000 : 0);
@@ -394,5 +414,6 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
   } else if (config.fitModel) {
     log("fit skipped: too little time is left");
   }
-  return { findings, ranked, proposed: proposals.length, verified, fit, context, decided, ...(fixes ? { fixes } : {}) };
+  const mergeVerdict = await weighing;
+  return { findings, ranked, proposed: proposals.length, verified, fit, context, decided, ...(fixes ? { fixes } : {}), ...(mergeVerdict ? { mergeVerdict } : {}) };
 }
