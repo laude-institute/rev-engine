@@ -228,8 +228,7 @@ export function withEarlierDecisions(evalCase: EvalCase): EvalCase {
 
 /** The label of the merge advice the action would show, such as "fix, then merge". */
 export function adviceLabel(run: RunResult): string {
-  const text = recommendation(run.findings, run.fit ? { verdict: run.fit, summary: "", reasons: [] } : null);
-  return /Recommendation: (.+?)\.\*\*/.exec(text)?.[1] ?? "";
+  return recommendation(run.findings, run.fit ? { verdict: run.fit, summary: "", reasons: [] } : null).advice;
 }
 
 export interface ExpectationScore {

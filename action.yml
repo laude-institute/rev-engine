@@ -216,7 +216,7 @@ runs:
         plan() {
           docker run --rm --entrypoint node \
             -v "$GITHUB_ACTION_PATH/action:/agent/action:ro" -v "$work:/work" \
-            -e HEAD -e NUMSTAT_OK -e REVIEWS_PATH=/work/reviews.json -e NUMSTAT_PATH=/work/numstat.txt \
+            -e GITHUB_REPOSITORY -e NUMBER -e HEAD -e NUMSTAT_OK -e REVIEWS_PATH=/work/reviews.json -e NUMSTAT_PATH=/work/numstat.txt \
             -e PLAN_PATH=/work/pr/recheck.json -e COMMENT_PATH=/work/comment.md \
             rev-engine-prime:action /agent/action/recheck-plan.ts "$@"
         }

@@ -17,7 +17,8 @@ function required(name: string): string {
 }
 
 const reviews = JSON.parse(await readFile(required("REVIEWS_PATH"), "utf8")) as ReviewRecord[];
-const base = latestFullReview(reviews);
+const identity = { repo: required("GITHUB_REPOSITORY"), pr: Number(required("NUMBER")) };
+const base = latestFullReview(reviews, identity);
 
 if (process.argv[2] === "select") {
   if (base) console.log(base.commit_id);
@@ -34,7 +35,7 @@ async function skip(reason: string): Promise<never> {
   process.exit(0);
 }
 
-const review = readBaseReview(base);
+const review = readBaseReview(base, identity);
 if (!review.ok) await skip(review.reason);
 else if (review.commit === head) await skip("There are no new commits since the full review.");
 else if (process.env.NUMSTAT_OK?.trim() === "false") {

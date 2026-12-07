@@ -4,6 +4,8 @@ import { buildAgentReview, buildReview, MARKER, parseHunks, withoutLineComments,
 import { isDecisionReply } from "./decisions.ts";
 import { buildRecheckReview, judge, type FixCheck, type PriorFinding, type ScopeCheck } from "./recheck.ts";
 
+import { withDecision, type Advice } from "./review-decision.ts";
+
 const log = (message: string): void => console.error(`post: ${message}`);
 
 function required(name: string): string {
@@ -93,8 +95,21 @@ async function settledComments(): Promise<Set<number>> {
   return settled;
 }
 
-async function submit(parts: ReviewParts): Promise<Response> {
-  return github("POST", `/pulls/${number}/reviews`, { commit_id: head, event: "COMMENT", body: parts.body, comments: parts.comments });
+function decisionBody(body: string, mode: "human" | "agent" | "recheck", advice: Advice | null, fits: boolean, base: string | null = null): string {
+  return withDecision(body, { repo: nwo, pr: Number(number), head, mode, advice, fits, base });
+}
+
+function fullDecision(parts: ReviewParts, input: ReviewInput): string {
+  if (!parts.advice) throw new Error("full review has no merge advice");
+  return withDecision(parts.body, {
+    repo: nwo, pr: Number(number), head, mode: "human",
+    advice: parts.advice, fits: input.fit?.verdict === "fits",
+    base: null, findings: parts.recheckFindings,
+  });
+}
+
+async function submit(parts: ReviewParts, body: string): Promise<Response> {
+  return github("POST", `/pulls/${number}/reviews`, { commit_id: head, event: "COMMENT", body, comments: parts.comments });
 }
 
 /**
@@ -107,7 +122,7 @@ async function linkComments(input: ReviewInput, parts: ReviewParts, review: numb
     if (!response.ok) throw new Error(`listing the review's comments failed with status ${response.status}`);
     const posted = await response.json() as Array<{ path: string; body: string; html_url: string }>;
     const links = parts.comments.map((comment) => posted.find((other) => other.path === comment.path && other.body.trim() === comment.body.trim())?.html_url);
-    const update = await github("PUT", `/pulls/${number}/reviews/${review}`, { body: buildReview(input, links).body });
+    const update = await github("PUT", `/pulls/${number}/reviews/${review}`, { body: fullDecision(buildReview(input, links), input) });
     if (!update.ok) throw new Error(`updating the summary failed with status ${update.status}`);
   } catch (error) {
     log(`the summary has no links to its comments: ${error instanceof Error ? error.message : String(error)}`);
@@ -139,14 +154,15 @@ try {
     const outside = plan.outside ?? [];
     const result = judge(plan.prior, answers.checks, output.findings, outside, answers.scope ?? []);
     const body = buildRecheckReview({ baseSha: plan.base, head, model, prior: plan.prior, checks: answers.checks, outside, scope: answers.scope ?? [], result });
-    const response = await submit({ body, comments: [] });
+    const response = await submit({ body, comments: [] }, decisionBody(body, "recheck", result.recommendation.advice, true, plan.base));
     if (!response.ok) throw new Error(`posting the review failed with status ${response.status}: ${(await response.text()).slice(0, 500)}`);
     log(`posted a recheck of ${plan.base.slice(0, 7)} on ${nwo}#${number}: ${result.clear ? "clear" : "not clear"}`);
     process.exit(0);
   }
   if (process.env.REVIEW_MODE?.trim() === "agent") {
     // An agent review is one summary with every finding and no line comments.
-    const response = await submit(buildAgentReview({ findings: output.findings, head, model, decided }));
+    const parts = buildAgentReview({ findings: output.findings, head, model, decided });
+    const response = await submit(parts, decisionBody(parts.body, "agent", null, false));
     if (!response.ok) throw new Error(`posting the review failed with status ${response.status}: ${(await response.text()).slice(0, 500)}`);
     log(`posted an agent review with ${output.findings.length} finding(s) on ${nwo}#${number}`);
     process.exit(0);
@@ -161,11 +177,12 @@ try {
   const parts = buildReview(input);
 
   let inline = parts.comments.length > 0;
-  let response = await submit(parts);
+  let response = await submit(parts, fullDecision(parts, input));
   if (response.status === 422 && parts.comments.length) {
     // One line GitHub will not take rejects the whole review, so send it again as a summary only.
     log(`GitHub rejected the line comments: ${(await response.text()).slice(0, 500)}`);
-    response = await submit(withoutLineComments(parts));
+    const summary = withoutLineComments(parts);
+    response = await submit(summary, fullDecision(summary, input));
     inline = false;
   }
   if (!response.ok) throw new Error(`posting the review failed with status ${response.status}: ${(await response.text()).slice(0, 500)}`);

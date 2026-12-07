@@ -1,39 +1,47 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildReview, decodeFindings, encodeFindings, MARKER, parseHunks, type Finding, type Severity } from "../action/comments.ts";
+import { formatRecommendation, readDecision, withDecision } from "../action/review-decision.ts";
+import { buildReview, MARKER, parseHunks, type Finding, type Severity } from "../action/comments.ts";
 import {
-  buildRecheckReview, checkIncrement, isTestFile, judge, latestFullReview, LINE_CAPS, MAX_OUTSIDE_FILES, parseNumstat, readBaseReview, recheckBase, recheckMarker,
+  buildRecheckReview, checkIncrement, isTestFile, judge, latestFullReview as latest, LINE_CAPS, MAX_OUTSIDE_FILES, parseNumstat, readBaseReview as readBase, recheckBase, recheckMarker,
   skippedComment, unrelatedFiles, type FixCheck, type PriorFinding, type ReviewRecord, type ScopeCheck,
 } from "../action/recheck.ts";
 import { parseFixChecks, parseScopeChecks } from "../src/recheck.ts";
 
 const finding = (file: string, severity: Severity, title = "A problem", detail = "Why it is one."): Finding =>
   ({ file, start_line: 10, end_line: 12, severity, title, detail });
+const identity = { repo: "owner/repo", pr: 1 };
+const latestFullReview = (reviews: ReviewRecord[]) => latest(reviews, identity);
+const readBaseReview = (review: ReviewRecord | null) => readBase(review, identity);
+const sealRecheck = (body: string) => withDecision(body, { ...identity, head: HEAD, mode: "recheck", advice: "merge", fits: true, base: BASE });
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 const fullInput = (findings: Finding[], fit: { verdict: string } | null = { verdict: "fits" }) => ({
   findings, fit: fit ? { verdict: fit.verdict, summary: "It belongs.", reasons: [] } : null, hunks: parseHunks(""), existing: [], head: BASE, model: "m",
   minSeverity: "medium" as Severity, maxComments: 10,
 });
-const fullReview = (findings: Finding[], fit: { verdict: string } | null = { verdict: "fits" }): ReviewRecord =>
-  ({ id: 1, commit_id: BASE, body: buildReview(fullInput(findings, fit)).body });
+const fullReview = (findings: Finding[], fit: { verdict: string } | null = { verdict: "fits" }): ReviewRecord => {
+  const input = fullInput(findings, fit);
+  const parts = buildReview(input);
+  return { id: 1, commit_id: BASE, body: withDecision(parts.body, {
+    ...identity, head: BASE, mode: "human", advice: parts.advice!,
+    fits: input.fit?.verdict === "fits", base: null, findings: parts.recheckFindings,
+  }) };
+};
 
 test("a full review carries its medium and high findings in a block a recheck can read", () => {
   const body = fullReview([finding("a.ts", "high", "Crash"), finding("b.ts", "low"), finding("c.ts", "medium")]).body;
-  const decoded = decodeFindings(body);
+  const decoded = readDecision(body, identity, BASE)?.findings;
   assert.deepEqual(decoded?.findings.map((entry) => `${entry.file} ${entry.severity}`), ["a.ts high", "c.ts medium"]);
   assert.equal(decoded?.truncated, false);
-  assert.equal(encodeFindings([finding("b.ts", "low")]), "");
-  assert.equal(decodeFindings("no block here"), null);
+  assert.equal(buildReview(fullInput([finding("b.ts", "low")])).recheckFindings, null);
 });
 
-test("a block cut to fit says so, and a damaged one reads as none", () => {
+test("findings cut to fit are marked incomplete", () => {
   const many = Array.from({ length: 200 }, (_, index) => finding(`f${index}.ts`, "medium", `T${index}`, "x".repeat(500)));
-  const decoded = decodeFindings(`${encodeFindings(many)}\n`);
+  const decoded = buildReview(fullInput(many)).recheckFindings;
   assert.equal(decoded?.truncated, true);
   assert.ok(decoded!.findings.length > 0 && decoded!.findings.length < many.length);
-  assert.equal(decodeFindings("<!-- rev-engine-findings:not-json!! -->"), null);
-  assert.equal(decodeFindings(`<!-- rev-engine-findings:${Buffer.from('{"v":2,"findings":[]}').toString("base64")} -->`), null);
 });
 
 test("the recheck line is read only on a line of its own", () => {
@@ -44,7 +52,7 @@ test("the recheck line is read only on a line of its own", () => {
 
 test("the latest full review skips rechecks and other people's comments", () => {
   const full = fullReview([finding("a.ts", "medium")]);
-  const recheck = { id: 2, commit_id: HEAD, body: `### Automated review\n\n${recheckMarker(BASE)}\n${MARKER}` };
+  const recheck = { id: 2, commit_id: HEAD, body: sealRecheck(`### Automated review\n\n${recheckMarker(BASE)}\n${MARKER}`) };
   assert.equal(latestFullReview([full, recheck]), full);
   assert.equal(latestFullReview([recheck]), null);
   assert.equal(latestFullReview([{ id: 3, commit_id: BASE, body: "no marker" }]), null);
@@ -60,9 +68,13 @@ test("only a fast-follow or fix-then-merge review with a passing fit and finding
   assert.match((readBaseReview(fullReview([finding("a.ts", "low")])) as { reason: string }).reason, /did not recommend/);
   assert.match((readBaseReview(fullReview([finding("a.ts", "high")], { verdict: "does_not_fit" }))as { reason: string }).reason, /did not recommend|fit/);
   assert.match((readBaseReview(fullReview([finding("a.ts", "medium")], { verdict: "fits_with_concerns" })) as { reason: string }).reason, /did not recommend|fit/);
-  const old = { id: 1, commit_id: BASE, body: fullReview([finding("a.ts", "medium")]).body.replace(/<!-- rev-engine-findings:.*-->\n\n/, "") };
-  assert.match((readBaseReview(old) as { reason: string }).reason, /does not list its findings/);
-  const cut = { id: 1, commit_id: BASE, body: `${fullReview([finding("a.ts", "medium")]).body}`.replace(/<!-- rev-engine-findings:.*-->/, encodeFindings(Array.from({ length: 200 }, (_, index) => finding(`f${index}.ts`, "medium", "T", "x".repeat(500))))) };
+  const old = { id: 1, commit_id: BASE, body: buildReview(fullInput([finding("a.ts", "medium")])).body };
+  assert.match((readBaseReview(old) as { reason: string }).reason, /no valid decision record/);
+  const many = Array.from({ length: 200 }, (_, index) => finding(`f${index}.ts`, "medium", "T", "x".repeat(500)));
+  const cut = { id: 1, commit_id: BASE, body: withDecision(MARKER, {
+    ...identity, head: BASE, mode: "human", advice: "merge and fast-follow", fits: true, base: null,
+    findings: buildReview(fullInput(many)).recheckFindings,
+  }) };
   assert.match((readBaseReview(cut) as { reason: string }).reason, /too many findings/);
 });
 
@@ -117,7 +129,7 @@ test("clears when everything is fixed and the commits add nothing above low seve
   assert.equal(judge(prior, [fixed("F1"), fixed("F2")], []).clear, true);
   assert.equal(judge(prior, [fixed("F1"), fixed("F2")], [finding("a.ts", "low"), finding("a.ts", "low")]).clear, true);
   const result = judge(prior, [fixed("F1"), fixed("F2")], [finding("a.ts", "low")]);
-  assert.match(result.recommendation, /^\*\*Recommendation: merge\.\*\* The new commits fix 2 earlier findings and add 1 low severity finding/);
+  assert.match(formatRecommendation(result.recommendation), /^\*\*Recommendation: merge\.\*\* The new commits fix 2 earlier findings and add 1 low severity finding/);
 });
 
 test("does not clear for an unfixed or partly fixed finding, a new medium or high one, or more than two new lows", () => {
@@ -125,14 +137,14 @@ test("does not clear for an unfixed or partly fixed finding, a new medium or hig
   const high = judge(prior, [partly, fixed("F2")], []);
   assert.equal(high.clear, false);
   assert.deepEqual(high.unfixed.map((entry) => entry.id), ["F1"]);
-  assert.match(high.recommendation, /^\*\*Recommendation: fix, then merge\.\*\* 1 high severity finding/);
+  assert.match(formatRecommendation(high.recommendation), /^\*\*Recommendation: fix, then merge\.\*\* 1 high severity finding/);
   const medium = judge(prior, [fixed("F1"), { id: "F2", state: "open", reason: "" }], []);
-  assert.match(medium.recommendation, /^\*\*Recommendation: merge and fast-follow\.\*\* 1 medium severity finding/);
+  assert.match(formatRecommendation(medium.recommendation), /^\*\*Recommendation: merge and fast-follow\.\*\* 1 medium severity finding/);
   assert.equal(judge(prior, [fixed("F1"), fixed("F2")], [finding("a.ts", "medium")]).clear, false);
-  assert.equal(judge(prior, [fixed("F1"), fixed("F2")], [finding("a.ts", "high")]).recommendation.startsWith("**Recommendation: fix, then merge.**"), true);
+  assert.equal(judge(prior, [fixed("F1"), fixed("F2")], [finding("a.ts", "high")]).recommendation.advice, "fix, then merge");
   const lows = judge(prior, [fixed("F1"), fixed("F2")], [finding("a.ts", "low"), finding("a.ts", "low"), finding("a.ts", "low")]);
   assert.equal(lows.clear, false);
-  assert.match(lows.recommendation, /^\*\*Recommendation: merge and fast-follow\.\*\* The new commits add 3 low severity findings, more than a recheck clears \(2\)/);
+  assert.match(formatRecommendation(lows.recommendation), /^\*\*Recommendation: merge and fast-follow\.\*\* The new commits add 3 low severity findings, more than a recheck clears \(2\)/);
   assert.equal(judge(prior, [], []).clear, false, "no answers means nothing is fixed");
 });
 
@@ -149,7 +161,7 @@ test("a recheck's review reads like a full review where Auto-merge looks, and na
   assert.doesNotMatch(body, /The code now checks/, "a fixed finding doesn't repeat the checker's reason");
   assert.match(body, /#### New findings\n\nNone\./);
   assert.doesNotMatch(body, /automatic recheck has stopped/);
-  assert.equal(latestFullReview([{ id: 9, commit_id: HEAD, body }]), null, "a recheck is never the base of another");
+  assert.equal(latestFullReview([{ id: 9, commit_id: HEAD, body: sealRecheck(body) }]), null, "a recheck is never the base of another");
 });
 
 test("a recheck that does not clear says the loop stopped and how to start it again", () => {
@@ -188,14 +200,14 @@ test("a file outside the findings' files keeps a recheck from clearing unless a 
   const result = judge(prior, checks, [], ["x.sh", "y.md"], [related("x.sh")]);
   assert.equal(result.clear, false);
   assert.deepEqual(result.unrelated, ["y.md"]);
-  assert.match(result.recommendation, /^\*\*Recommendation: merge and fast-follow\.\*\* The new commits also change 1 file that no earlier finding needed \(`y.md`\), so a full review should read that change\./);
+  assert.match(formatRecommendation(result.recommendation), /^\*\*Recommendation: merge and fast-follow\.\*\* The new commits also change 1 file that no earlier finding needed \(`y.md`\), so a full review should read that change\./);
   assert.equal(judge(prior, checks, [], ["x.sh"], []).clear, false, "no answer means not related");
   assert.equal(judge(prior, checks, [], [], []).clear, true, "nothing outside the findings' files needs no answer");
 });
 
 test("a medium or high finding is named before an unrelated file", () => {
   const checks = [fixed("F1"), { id: "F2", state: "open" as const, reason: "" }];
-  assert.match(judge(prior, checks, [], ["y.md"], []).recommendation, /^\*\*Recommendation: merge and fast-follow\.\*\* 1 medium severity finding/);
+  assert.match(formatRecommendation(judge(prior, checks, [], ["y.md"], []).recommendation), /^\*\*Recommendation: merge and fast-follow\.\*\* 1 medium severity finding/);
 });
 
 test("the model's scope answers are read per file, and one that names no real finding is not trusted", () => {
@@ -240,7 +252,7 @@ function plan(command: "select" | "plan", reviews: ReviewRecord[], numstat: stri
   const out = execFileSync("node", ["action/recheck-plan.ts", command], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     env: {
-      PATH: process.env.PATH ?? "", HEAD, REVIEWS_PATH: join(dir, "reviews.json"), NUMSTAT_PATH: join(dir, "numstat.txt"), NUMSTAT_OK: "true",
+      PATH: process.env.PATH ?? "", HEAD, GITHUB_REPOSITORY: identity.repo, NUMBER: String(identity.pr), REVIEWS_PATH: join(dir, "reviews.json"), NUMSTAT_PATH: join(dir, "numstat.txt"), NUMSTAT_OK: "true",
       PLAN_PATH: join(dir, "plan.json"), COMMENT_PATH: join(dir, "comment.md"), ...env,
     },
   });
@@ -272,4 +284,32 @@ test("the plan command skips, with a comment, when the fix is too big, elsewhere
   assert.equal(plan("plan", reviews, "151\t0\ta.ts\n").plan.ok, false);
   assert.match(plan("plan", [], "1\t0\ta.ts\n").comment ?? "", /has not posted a full review/);
   assert.equal(plan("select", [], "").out, "");
+});
+
+
+test("decision records are bound to the PR and commit and ignore review prose", () => {
+  const review = fullReview([finding("a.ts", "high")]);
+  const parsed = readDecision(review.body, identity, BASE);
+  assert.equal(parsed?.advice, "fix, then merge");
+  assert.equal(readDecision(review.body, { ...identity, pr: 2 }, BASE), null);
+  assert.equal(readDecision(review.body, identity, HEAD), null);
+  const footer = review.body.split("\n").at(-1)!;
+  assert.equal(readDecision(`${footer}\n${review.body}`, identity, BASE), null);
+  const prose = withDecision(footer, { ...identity, head: BASE, mode: "human", advice: "fix, then merge", fits: true, base: null });
+  assert.equal(readDecision(prose, identity, BASE)?.advice, "fix, then merge");
+});
+
+
+test("an oversized review reserves space for the decision and leaves the merge to a person", () => {
+  const long = buildReview(fullInput([finding("a.ts", "medium", "Long review", "Detailed note")]));
+  const body = withDecision(`${"界🙂".repeat(25_000)}\n\n${long.body}`, {
+    ...identity, head: BASE, mode: "human", advice: long.advice!, fits: true, base: null, findings: long.recheckFindings,
+  });
+  assert.ok(Buffer.byteLength(body) <= 65_000);
+  assert.match(body, /shortened to fit GitHub/);
+  assert.ok(body.includes(MARKER));
+  const decision = readDecision(body, identity, BASE);
+  assert.equal(decision?.advice, "needs a maintainer's decision");
+  assert.equal(decision?.findings?.findings.length, 1);
+  assert.equal(readBaseReview({ id: 1, commit_id: BASE, body }).ok, false);
 });
