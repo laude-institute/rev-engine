@@ -224,7 +224,7 @@ runs:
         NUMSTAT_OK=true
         : > "$work/numstat.txt"
         # A full review's commit that a force push removed cannot be told apart from the new commits.
-        if [[ "$base" =~ ^[0-9a-f]{40}$ ]] && ! git -C "$repo" diff --numstat --no-renames "$base" "$HEAD" > "$work/numstat.txt" 2>/dev/null; then
+        if [[ "$base" =~ ^[0-9a-f]{40}$ ]] && { ! git -C "$repo" merge-base --is-ancestor "$base" "$HEAD" || ! git -C "$repo" diff --numstat --no-renames "$base" "$HEAD" > "$work/numstat.txt" 2>/dev/null; }; then
           NUMSTAT_OK=false
         fi
         export NUMSTAT_OK
