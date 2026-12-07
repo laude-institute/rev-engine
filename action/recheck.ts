@@ -172,7 +172,7 @@ export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[
   const advice = clear ? "merge" : high ? "fix, then merge" : "merge and fast-follow";
   let explanation: string;
   if (clear) {
-    explanation = `The new commits fix ${count(prior.length, "earlier finding")}${added.length ? ` and add ${count(added.length, "low severity finding")}, which can be fixed after the merge` : " and add nothing of medium or high severity"}.`;
+    explanation = `The new commits fix ${count(prior.length, "earlier finding")}${added.length ? ` and add ${count(added.length, "low severity finding")}, to fix in a follow-up PR rather than another push to this one` : " and add nothing of medium or high severity"}.`;
   } else if (high) {
     explanation = `${count(high, "high severity finding")} should be fixed first.`;
   } else if (medium) {
@@ -197,6 +197,9 @@ export interface RecheckReviewInput {
   result: RecheckResult;
 }
 
+/** Said on a clearing recheck, where an agent that reads findings as a to-do list would otherwise push another commit. */
+export const CLEARED_NOTE = "> **Cleared: nothing to fix in this pull request.** Don't push for the findings below. A new commit leaves this recheck behind the head commit, a recheck is never rechecked, and the automatic merge stops until someone comments `/review`. Put them in a follow-up PR after the merge.";
+
 function location(finding: Finding): string {
   return finding.start_line === finding.end_line ? `${finding.file}:${finding.start_line}` : `${finding.file}:${finding.start_line}-${finding.end_line}`;
 }
@@ -212,7 +215,7 @@ export function buildRecheckReview(input: RecheckReviewInput): string {
   const { baseSha, head, model, prior, checks, result } = input;
   const base = baseSha.slice(0, 7);
   const sections = [
-    `### Automated review\n\n${formatRecommendation(result.recommendation)}\n\nRecheck of ${base}..${head.slice(0, 7)} (${model}), read-only: it covers only the new commits and whether they fixed the earlier findings.`,
+    `### Automated review\n\n${formatRecommendation(result.recommendation)}\n\nRecheck of ${base}..${head.slice(0, 7)} (${model}), read-only: it covers only the new commits and whether they fixed the earlier findings.${result.clear ? `\n\n${CLEARED_NOTE}` : ""}`,
     `#### Does this change belong in the project?\n\n**It fits the project.** Carried over from the full review of ${base}.`,
   ];
   // A fixed finding is one line, since the reader only needs to know it is done. Only what is still wrong gets the checker's reason.
@@ -225,7 +228,11 @@ export function buildRecheckReview(input: RecheckReviewInput): string {
   sections.push(`#### Earlier findings\n\n${earlier.join("\n")}`);
   if (result.added.length) {
     const added = result.added.map((finding) => `- ${finding.severity === "high" ? "High" : finding.severity === "medium" ? "Medium" : "Low"}: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\` ${firstSentence(finding.detail)}`);
-    sections.push(`#### New findings\n\n${added.join("\n")}`);
+    // A clearing recheck's low findings are not work for this pull request: an agent that fixes them pushes a commit,
+    // which leaves this recheck behind the head and stops the automatic merge. So they are collapsed and say so.
+    sections.push(result.clear
+      ? `#### New findings, not blocking\n\n<details>\n<summary>${count(added.length, "low severity finding")}, for a follow-up PR after the merge</summary>\n\n${added.join("\n")}\n\n</details>`
+      : `#### New findings\n\n${added.join("\n")}`);
   } else {
     sections.push("#### New findings\n\nNone.");
   }
