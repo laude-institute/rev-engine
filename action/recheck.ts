@@ -8,7 +8,8 @@
 //   - it refuses a fix that is too big to be a fix, and does not clear when it changes files the findings were not
 //     about unless a fix for a finding needed them (the model says which, and the review shows it);
 //   - it clears only when every earlier finding is fixed and the new commits add little and nothing above low severity.
-import { decodeFindings, MARKER, type Finding, type Severity } from "./comments.ts";
+import { MARKER, type Finding, type Severity } from "./comments.ts";
+import { formatRecommendation, readDecision, type Recommendation, type ReviewIdentity } from "./review-decision.ts";
 
 /** A recheck names the full review it follows on a line of its own, so Auto-merge can tell it from a full review. */
 const RECHECK_LINE = /^<!-- rev-engine-recheck base=([0-9a-f]{40}) -->[ \t]*$/m;
@@ -36,17 +37,9 @@ export interface ReviewRecord {
   body: string;
 }
 
-/** The first non-empty line after a heading, which is where a review puts its recommendation and fit verdict. */
-function lineAfter(body: string, heading: string): string {
-  const lines = body.split("\n");
-  const at = lines.findIndex((line) => line.trimEnd() === heading);
-  if (at < 0) return "";
-  return lines.slice(at + 1).find((line) => line.trim() !== "")?.trim() ?? "";
-}
-
-/** The latest full review: the last review of this action that is not a recheck. */
-export function latestFullReview(reviews: ReviewRecord[]): ReviewRecord | null {
-  return reviews.filter((review) => review.body.includes(MARKER) && recheckBase(review.body) === null).at(-1) ?? null;
+/** Keep an invalid or legacy latest review so it cannot silently fall back to an older full review. */
+export function latestFullReview(reviews: ReviewRecord[], identity: ReviewIdentity): ReviewRecord | null {
+  return reviews.filter((review) => review.body.includes(MARKER) && readDecision(review.body, identity, review.commit_id)?.mode !== "recheck").at(-1) ?? null;
 }
 
 export type BaseReview =
@@ -54,18 +47,19 @@ export type BaseReview =
   | { ok: false; reason: string };
 
 /** Whether a full review can be rechecked, and what it found. */
-export function readBaseReview(review: ReviewRecord | null): BaseReview {
+export function readBaseReview(review: ReviewRecord | null, identity: ReviewIdentity): BaseReview {
   if (!review) return { ok: false, reason: "RevEngine has not posted a full review of this pull request yet." };
-  const recommendationLine = lineAfter(review.body, "### Automated review");
-  const kind: BaseKind | null = recommendationLine.startsWith("**Recommendation: merge and fast-follow.**") ? "fast-follow"
-    : recommendationLine.startsWith("**Recommendation: fix, then merge.**") ? "fix-then-merge" : null;
+  const decision = readDecision(review.body, identity, review.commit_id);
+  if (!decision || decision.mode !== "human") return { ok: false, reason: "The latest full review has no valid decision record. Run a fresh full review." };
+  const kind: BaseKind | null = decision.advice === "merge and fast-follow" ? "fast-follow"
+    : decision.advice === "fix, then merge" ? "fix-then-merge" : null;
   if (!kind) {
     return { ok: false, reason: "The latest full review did not recommend \"merge and fast-follow\" or \"fix, then merge\", so there is nothing for a recheck to clear." };
   }
-  if (!lineAfter(review.body, "#### Does this change belong in the project?").startsWith("**It fits the project.**")) {
+  if (!decision.fits) {
     return { ok: false, reason: "The latest full review's fit check did not say the change fits the project, and a recheck does not judge fit again." };
   }
-  const encoded = decodeFindings(review.body);
+  const encoded = decision.findings;
   if (!encoded) return { ok: false, reason: "The latest full review does not list its findings in a form a recheck can read, as reviews from before rechecks existed do not." };
   if (encoded.truncated) return { ok: false, reason: "The latest full review had too many findings for a recheck to be sure it checks them all." };
   return { ok: true, kind, commit: review.commit_id, findings: encoded.findings };
@@ -152,8 +146,7 @@ export interface RecheckResult {
   added: Finding[];
   /** Files outside the findings' files that no finding's fix was shown to need. */
   unrelated: string[];
-  /** The recommendation line, in the format Auto-merge reads. */
-  recommendation: string;
+  recommendation: Recommendation;
 }
 
 function count(n: number, noun: string): string {
@@ -176,19 +169,20 @@ export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[
   const high = worse("high");
   const medium = worse("medium");
   const clear = !unfixed.length && !unrelated.length && !high && !medium && added.length <= MAX_NEW_FINDINGS;
-  let recommendation: string;
+  const advice = clear ? "merge" : high ? "fix, then merge" : "merge and fast-follow";
+  let explanation: string;
   if (clear) {
-    recommendation = `**Recommendation: merge.** The new commits fix ${count(prior.length, "earlier finding")}${added.length ? ` and add ${count(added.length, "low severity finding")}, which can be fixed after the merge` : " and add nothing of medium or high severity"}.`;
+    explanation = `The new commits fix ${count(prior.length, "earlier finding")}${added.length ? ` and add ${count(added.length, "low severity finding")}, which can be fixed after the merge` : " and add nothing of medium or high severity"}.`;
   } else if (high) {
-    recommendation = `**Recommendation: fix, then merge.** ${count(high, "high severity finding")} should be fixed first.`;
+    explanation = `${count(high, "high severity finding")} should be fixed first.`;
   } else if (medium) {
-    recommendation = `**Recommendation: merge and fast-follow.** ${count(medium, "medium severity finding")} can be fixed after the merge.`;
+    explanation = `${count(medium, "medium severity finding")} can be fixed after the merge.`;
   } else if (unrelated.length) {
-    recommendation = `**Recommendation: merge and fast-follow.** The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
+    explanation = `The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
   } else {
-    recommendation = `**Recommendation: merge and fast-follow.** The new commits add ${count(added.length, "low severity finding")}, more than a recheck clears (${MAX_NEW_FINDINGS}). They can be fixed after the merge.`;
+    explanation = `The new commits add ${count(added.length, "low severity finding")}, more than a recheck clears (${MAX_NEW_FINDINGS}). They can be fixed after the merge.`;
   }
-  return { clear, unfixed, added, unrelated, recommendation };
+  return { clear, unfixed, added, unrelated, recommendation: { advice, explanation } };
 }
 
 export interface RecheckReviewInput {
@@ -218,7 +212,7 @@ export function buildRecheckReview(input: RecheckReviewInput): string {
   const { baseSha, head, model, prior, checks, result } = input;
   const base = baseSha.slice(0, 7);
   const sections = [
-    `### Automated review\n\n${result.recommendation}\n\nRecheck of ${base}..${head.slice(0, 7)} (${model}), read-only: it covers only the new commits and whether they fixed the earlier findings.`,
+    `### Automated review\n\n${formatRecommendation(result.recommendation)}\n\nRecheck of ${base}..${head.slice(0, 7)} (${model}), read-only: it covers only the new commits and whether they fixed the earlier findings.`,
     `#### Does this change belong in the project?\n\n**It fits the project.** Carried over from the full review of ${base}.`,
   ];
   // A fixed finding is one line, since the reader only needs to know it is done. Only what is still wrong gets the checker's reason.

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseMergeVerdict } from "../src/merge-verdict.ts";
+import { formatRecommendation, withDecision } from "../action/review-decision.ts";
 import { readBaseReview } from "../action/recheck.ts";
 import { textSimilarity } from "../src/findings.ts";
-import { buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation, commentBody, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
+import { buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation as decide, commentBody, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
+
+const recommendation = (...args: Parameters<typeof decide>) => formatRecommendation(decide(...args));
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1111111..2222222 100644
@@ -142,8 +145,11 @@ test("a low-severity blocker is visible and eligible for recheck", () => {
   const parts = buildReview({ ...base, fit, findings: [optional, blocker], mergeVerdict });
   assert.equal(parts.comments.length, 0);
   assert.match(parts.body, /#### Merge blockers\n\n- Keep the existing stored format .*src\/a.ts:11-12/);
-  assert.deepEqual(readBaseReview({ id: 1, body: parts.body, commit_id: base.head }), {
-    ok: true, kind: "fix-then-merge", commit: base.head,
+  const identity = { repo: "owner/repo", pr: 1 };
+  const head = "a".repeat(40);
+  const body = withDecision(parts.body, { ...identity, head, mode: "human", advice: "fix, then merge", fits: true, base: null, findings: parts.recheckFindings });
+  assert.deepEqual(readBaseReview({ id: 1, body, commit_id: head }, identity), {
+    ok: true, kind: "fix-then-merge", commit: head,
     findings: [{
       file: blocker.file, start_line: blocker.start_line, end_line: blocker.end_line,
       severity: blocker.severity, title: blocker.title, detail: blocker.detail,

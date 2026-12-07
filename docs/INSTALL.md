@@ -68,7 +68,7 @@ An agent can read the whole list and decide what to fix. There is no assessment 
 
 `/review recheck`, or `mode: recheck` from a workflow, reviews only the commits pushed since the pull request's latest full review, and says whether they fixed what that review found. It exists so a pull request whose review said "merge and fast-follow" or "fix, then merge" can be cleared after the fix, without a full re-review that could find new things forever.
 
-- **What it needs.** The latest full review recommended "merge and fast-follow" or "fix, then merge", said the change fits the project, and lists its findings. Every full review does since rechecks were added (a hidden line in its body holds the medium and high findings). A recheck is never based on another recheck, so a person starts any further one.
+- **What it needs.** The latest full review recommended "merge and fast-follow" or "fix, then merge", said the change fits the project, and lists its findings. A full review without a valid decision record needs to be rerun. A recheck is never based on another recheck, so a person starts any further one.
 - **Too big to be a fix.** It is skipped, with a comment on the pull request, when the new commits change more than 150 lines outside test files after a "merge and fast-follow" review or more than 400 after a "fix, then merge" review, or change more than 10 files the findings were not about. Test files count toward neither limit. Then a full `/review` is needed.
 - **Files the findings were not about.** A fix often needs them (a helper a finding asks for, its callers, a document), so they don't skip the recheck. The model says, for each one, whether a fix for a finding needed that change and names the finding, and the review lists the answers. A change it can't tie to a finding keeps the recheck from clearing, and the review says that a full review should read it.
 - **What it does.** One pass checks each earlier finding against the code at head (fixed, partly fixed or not fixed), and the ordinary review runs on a diff of only the new commits. It does not judge fit again: it carries the full review's verdict over.
@@ -103,3 +103,20 @@ Start one automatically on a push by running the action with `mode: recheck` on 
 ## Security
 
 The model only reads the pull request's code and never runs it. The review step holds the model key and no GitHub token, and the step that posts the review holds the GitHub token and no model key. Pull requests from forks are skipped unless `allow-forks` is `true`.
+
+### Reading a review in automation
+
+A posted review ends with one `rev-engine-decision` HTML comment containing
+base64-encoded UTF-8 JSON. Version 1 records the repository (`repo`), pull
+request number (`pr`), reviewed commit (`head`), review mode (`mode`), merge
+advice (`advice`), whether the fit check passed (`fits`), and the earlier
+reviewed commit (`base`, null for a full review). A full review can also
+carry the bounded findings needed for a recheck.
+
+Read the decision only from a review posted by the expected bot. Require a
+single final decision record and validate the version, repository, PR, and
+reviewed commit against the GitHub review. Require a fresh full review when
+the record is absent or invalid. Displayed headings and explanations are
+for readers and may contain untrusted text.
+
+When review text is shortened to fit GitHub, the decision calls for human review.

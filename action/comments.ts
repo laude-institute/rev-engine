@@ -1,6 +1,8 @@
 // Turns a findings file into the parts of one GitHub pull request review:
 // comments on lines the diff shows, and a summary for everything else.
 
+import { formatRecommendation, type Advice, type Recommendation } from "./review-decision.ts";
+
 export type Severity = "high" | "medium" | "low";
 
 export interface Finding {
@@ -55,12 +57,6 @@ export type Hunks = Map<string, Array<[number, number]>>;
 /** Marks a comment as written by this action, so a later run can recognise it. */
 export const MARKER = "<!-- rev-engine-prime -->";
 
-/**
- * A full review carries its medium, high and merge-blocking findings on a line of its own, so a later recheck can read
- * exactly what it has to check, without parsing the summary text or its line comments.
- */
-export const FINDINGS_PREFIX = "<!-- rev-engine-findings:";
-const FINDINGS_LINE = /^<!-- rev-engine-findings:([A-Za-z0-9+/=]+) -->[ \t]*$/m;
 /** Keeps the block well inside GitHub's size limit for a review body. */
 const MAX_FINDINGS_BLOCK_CHARS = 20_000;
 const MAX_ENCODED_TITLE_CHARS = 200;
@@ -72,11 +68,11 @@ export interface EncodedFindings {
   truncated: boolean;
 }
 
-/** The line for a review's body, or an empty string when no finding needs a recheck. */
-export function encodeFindings(findings: Finding[], blockers: ReadonlySet<Finding> = new Set()): string {
+/** The findings a later recheck must account for, bounded to fit in the decision record. */
+function collectRecheckFindings(findings: Finding[], blockers: ReadonlySet<Finding>): EncodedFindings | null {
   const serious = findings.filter((finding) => finding.severity !== "low" || blockers.has(finding));
-  if (!serious.length) return "";
-  const pack = (kept: Finding[], truncated: boolean): string => Buffer.from(JSON.stringify({ v: 1, truncated, findings: kept })).toString("base64");
+  if (!serious.length) return null;
+  const encodedSize = (kept: Finding[]): number => 4 * Math.ceil(Buffer.byteLength(JSON.stringify({ truncated: true, findings: kept })) / 3);
   const kept: Finding[] = [];
   let truncated = false;
   for (const finding of serious) {
@@ -84,34 +80,13 @@ export function encodeFindings(findings: Finding[], blockers: ReadonlySet<Findin
       file: finding.file, start_line: finding.start_line, end_line: finding.end_line, severity: finding.severity,
       title: finding.title.slice(0, MAX_ENCODED_TITLE_CHARS), detail: finding.detail.slice(0, MAX_ENCODED_DETAIL_CHARS),
     };
-    if (pack([...kept, entry], true).length > MAX_FINDINGS_BLOCK_CHARS) {
+    if (encodedSize([...kept, entry]) > MAX_FINDINGS_BLOCK_CHARS) {
       truncated = true;
       break;
     }
     kept.push(entry);
   }
-  return `${FINDINGS_PREFIX}${pack(kept, truncated)} -->`;
-}
-
-/** The findings a review's body carries, or null when it has none or the line is not well formed. */
-export function decodeFindings(body: string): EncodedFindings | null {
-  const match = body.match(FINDINGS_LINE);
-  if (!match) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(match[1]!, "base64").toString("utf8")) as { v?: unknown; truncated?: unknown; findings?: unknown };
-    if (parsed.v !== 1 || !Array.isArray(parsed.findings)) return null;
-    const findings: Finding[] = [];
-    for (const value of parsed.findings) {
-      const item = value as Record<string, unknown>;
-      if (!item || typeof item.file !== "string" || typeof item.title !== "string" || typeof item.detail !== "string") return null;
-      if (!Number.isInteger(item.start_line) || !Number.isInteger(item.end_line)) return null;
-      if (item.severity !== "high" && item.severity !== "medium" && item.severity !== "low") return null;
-      findings.push({ file: item.file, start_line: item.start_line as number, end_line: item.end_line as number, severity: item.severity, title: item.title, detail: item.detail });
-    }
-    return { findings, truncated: parsed.truncated === true };
-  } catch {
-    return null;
-  }
+  return { findings: kept, truncated };
 }
 
 const VERDICTS: Record<string, string> = {
@@ -231,6 +206,8 @@ export function earlierComment(finding: Finding, existing: ExistingComment[], se
 export interface ReviewParts {
   body: string;
   comments: LineComment[];
+  recheckFindings?: EncodedFindings | null;
+  advice?: Advice;
 }
 
 export interface ReviewInput {
@@ -291,7 +268,7 @@ const FIT_QUESTION: Record<string, string> = {
   unclear: "The project states too little to tell whether the change belongs",
 };
 
-const MERGE_ADVICE: Record<string, string> = {
+const MERGE_ADVICE: Partial<Record<string, Advice>> = {
   ship_it: "ship it",
   fix_first: "fix, then merge",
   not_safe: "not safe to merge",
@@ -301,29 +278,21 @@ const MERGE_ADVICE: Record<string, string> = {
  * One line of merge advice: the reviewer's merge verdict when it gave one, and otherwise plain
  * rules from the findings. A question about whether the change belongs comes before either.
  */
-export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdict?: MergeVerdict | null): string {
+export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdict?: MergeVerdict | null): Recommendation {
   const high = findings.filter((finding) => finding.severity === "high").length;
   const medium = findings.filter((finding) => finding.severity === "medium").length;
-  let advice: string;
   if (fit && fit.verdict !== "fits") {
-    const fixFirst = high ? `${count(high, "high severity finding")} should be fixed in any case.` : "";
-    if (fit.question) {
-      // The fit check's question names the decision, so the maintainer is not left to find it.
-      advice = `**Recommendation: needs a maintainer's decision.** ${fit.question.trim()}${fixFirst ? ` Separately, ${fixFirst}` : ""}`;
-    } else {
-      const why = FIT_QUESTION[fit.verdict] ?? "The assessment below questions whether the change belongs in the project";
-      advice = `**Recommendation: needs a maintainer's decision.** ${why}${high ? `, and ${count(high, "high severity finding")} should be fixed in any case` : ""}.`;
-    }
-  } else if (mergeVerdict && MERGE_ADVICE[mergeVerdict.verdict]) {
-    advice = `**Recommendation: ${MERGE_ADVICE[mergeVerdict.verdict]}.** ${mergeVerdict.summary?.trim() || "Nothing the review found has to be fixed first."}`;
-  } else if (high) {
-    advice = `**Recommendation: fix, then merge.** ${count(high, "high severity finding")} should be fixed first.`;
-  } else if (medium) {
-    advice = `**Recommendation: merge and fast-follow.** ${count(medium, "medium severity finding")} can be fixed after the merge.`;
-  } else {
-    advice = "**Recommendation: merge.** The review found nothing of medium or high severity.";
+    const why = FIT_QUESTION[fit.verdict] ?? "The assessment below questions whether the change belongs in the project";
+    const explanation = fit.question
+      ? `${fit.question.trim()}${high ? ` Separately, ${count(high, "high severity finding")} should be fixed in any case.` : ""}`
+      : `${why}${high ? `, and ${count(high, "high severity finding")} should be fixed in any case` : ""}.`;
+    return { advice: "needs a maintainer's decision", explanation };
   }
-  return advice;
+  const verdictAdvice = mergeVerdict && MERGE_ADVICE[mergeVerdict.verdict];
+  if (verdictAdvice) return { advice: verdictAdvice, explanation: mergeVerdict.summary?.trim() || "Nothing the review found has to be fixed first." };
+  if (high) return { advice: "fix, then merge", explanation: `${count(high, "high severity finding")} should be fixed first.` };
+  if (medium) return { advice: "merge and fast-follow", explanation: `${count(medium, "medium severity finding")} can be fixed after the merge.` };
+  return { advice: "merge", explanation: "The review found nothing of medium or high severity." };
 }
 
 /**
@@ -360,7 +329,8 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
   }
 
   const level = input.minSeverity === "high" ? "high severity" : input.minSeverity === "medium" ? "medium or high severity" : "any severity";
-  const sections = [`### Automated review\n\n${recommendation(input.findings, input.fit, input.mergeVerdict)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks.`];
+  const decision = recommendation(input.findings, input.fit, input.mergeVerdict);
+  const sections = [`### Automated review\n\n${formatRecommendation(decision)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks.`];
   if (input.fit) sections.push(fitSection(input.fit));
 
   const blocking = new Set<Finding>();
@@ -400,15 +370,14 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
     lines.push(`<details>\n<summary>${count(collapsed.length, "more finding")}, ${why}</summary>\n\n${collapsed.map(listed).join("\n")}\n\n</details>`);
   }
   sections.push(`#### Findings\n\n${lines.join("\n\n")}`);
-  const block = encodeFindings(input.findings, blocking);
-  return { body: `${sections.join("\n\n")}${block ? `\n\n${block}` : ""}\n\n${MARKER}`, comments };
+  return { body: `${sections.join("\n\n")}\n\n${MARKER}`, comments, recheckFindings: collectRecheckFindings(input.findings, blocking), advice: decision.advice };
 }
 
 /** The same review with every comment moved into the summary, for when GitHub rejects a line. */
 export function withoutLineComments(parts: ReviewParts): ReviewParts {
   if (!parts.comments.length) return parts;
   const moved = parts.comments.map((comment) => `- \`${comment.path}:${comment.start_line ? `${comment.start_line}-` : ""}${comment.line}\` ${comment.body.replace(MARKER, "").trim().replace(/\n+/g, " ")}`).join("\n");
-  return { body: `${parts.body.replace(MARKER, "").trim()}\n\nGitHub did not accept the comments on lines, so they are listed here:\n\n${moved}\n\n${MARKER}`, comments: [] };
+  return { body: `${parts.body.replace(MARKER, "").trim()}\n\nGitHub did not accept the comments on lines, so they are listed here:\n\n${moved}\n\n${MARKER}`, comments: [], recheckFindings: parts.recheckFindings, advice: parts.advice };
 }
 
 /** Room under GitHub's limit of 65,536 characters for a review body. */
@@ -432,7 +401,7 @@ function votes(finding: Finding): string {
  * see one comment and the agent gets the whole list. Findings past GitHub's size limit are counted.
  */
 export function buildAgentReview(input: AgentReviewInput): ReviewParts {
-  const intro = `### Automated review for agents\n\n${recommendation(input.findings, null)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks. Every finding the verifiers did not reject is listed, most severe first, so an agent can work through the list and decide what to fix.`;
+  const intro = `### Automated review for agents\n\n${formatRecommendation(recommendation(input.findings, null))}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks. Every finding the verifiers did not reject is listed, most severe first, so an agent can work through the list and decide what to fix.`;
   const items: string[] = [];
   let size = intro.length + 1_000;
   let left = 0;
