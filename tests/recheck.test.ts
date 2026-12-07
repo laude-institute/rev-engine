@@ -164,6 +164,27 @@ test("a recheck's review reads like a full review where Auto-merge looks, and na
   assert.equal(latestFullReview([{ id: 9, commit_id: HEAD, body: sealRecheck(body) }]), null, "a recheck is never the base of another");
 });
 
+test("a recheck that clears tells agents not to push, and collapses its low findings as not blocking", () => {
+  const checks = [fixed("F1"), fixed("F2")];
+  const added = [finding("a.ts", "low", "Naming")];
+  const body = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, result: judge(prior, checks, added) });
+  assert.match(formatRecommendation(judge(prior, checks, added).recommendation), /add 1 low severity finding, to fix in a follow-up PR rather than another push to this one\./);
+  assert.doesNotMatch(body, /fixed after the merge/);
+  assert.match(body, /Cleared: nothing to fix in this pull request\.\*\* Don't push/);
+  assert.match(body, /#### New findings, not blocking\n\n<details>\n<summary>1 low severity finding, for a follow-up PR after the merge<\/summary>\n\n- Low: \*\*Naming\.\*\*/);
+  assert.match(body, /<\/details>\n\n<!-- rev-engine-recheck base=/);
+  const none = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, result: judge(prior, checks, []) });
+  assert.match(none, /Cleared: nothing to fix/);
+  assert.match(none, /#### New findings\n\nNone\./);
+});
+
+test("a recheck that does not clear keeps its findings visible and never says it cleared", () => {
+  const checks: FixCheck[] = [fixed("F1"), { id: "F2", state: "open", reason: "Untouched." }];
+  const body = buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior, checks, result: judge(prior, checks, [finding("a.ts", "low", "Naming")]) });
+  assert.doesNotMatch(body, /Cleared:|<details>/);
+  assert.match(body, /#### New findings\n\n- Low: \*\*Naming\.\*\*/);
+});
+
 test("a recheck that does not clear says the loop stopped and how to start it again", () => {
   const checks: FixCheck[] = [fixed("F1"), { id: "F2", state: "open", reason: "Untouched." }];
   const added = [finding("a.ts", "low", "Naming")];
