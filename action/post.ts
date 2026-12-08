@@ -1,6 +1,6 @@
 // Posts the findings of one run to the pull request as a single review.
 import { readFile } from "node:fs/promises";
-import { buildAgentReview, buildReview, MARKER, parseHunks, withoutLineComments, type ExistingComment, type Finding, type Fit, type MergeVerdict, type ReviewInput, type ReviewParts, type Severity } from "./comments.ts";
+import { buildAgentReview, buildReview, hasMarker, parseHunks, withoutLineComments, type ExistingComment, type Finding, type Fit, type MergeVerdict, type ReviewInput, type ReviewParts, type Severity } from "./comments.ts";
 import { isDecisionReply } from "./decisions.ts";
 import { buildRecheckReview, judge, type FixCheck, type PriorFinding, type ScopeCheck } from "./recheck.ts";
 
@@ -27,7 +27,7 @@ async function github(method: string, path: string, body?: unknown): Promise<Res
       authorization: `Bearer ${token}`,
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
-      "user-agent": "rev-engine-prime",
+      "user-agent": "rev-engine",
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -72,7 +72,7 @@ async function settledComments(): Promise<Set<number>> {
     for (let page = 0; page < 20; page += 1) {
       const response = await fetch(url, {
         method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "rev-engine-prime" },
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "rev-engine" },
         body: JSON.stringify({ query: SETTLED, variables: { owner, name, number: Number(number), after } }),
       });
       if (!response.ok) throw new Error(`status ${response.status}`);
@@ -83,7 +83,7 @@ async function settledComments(): Promise<Set<number>> {
       if (!threads) throw new Error("no pull request in the answer");
       for (const thread of threads.nodes) {
         const [first, ...replies] = thread.comments.nodes;
-        if (!first || !first.body.includes(MARKER)) continue;
+        if (!first || !hasMarker(first.body)) continue;
         if (thread.isResolved || replies.some((reply) => isDecisionReply(reply.body))) settled.add(first.databaseId);
       }
       if (!threads.pageInfo.hasNextPage) break;

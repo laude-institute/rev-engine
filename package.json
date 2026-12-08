@@ -1,5 +1,5 @@
 {
-  "name": "rev-engine-prime",
+  "name": "rev-engine",
   "version": "0.1.0",
   "private": true,
   "description": "A pull request reviewer packaged as a ReviewBench agent container",

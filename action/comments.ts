@@ -55,7 +55,14 @@ export interface ExistingComment {
 export type Hunks = Map<string, Array<[number, number]>>;
 
 /** Marks a comment as written by this action, so a later run can recognise it. */
-export const MARKER = "<!-- rev-engine-prime -->";
+export const MARKER = "<!-- rev-engine -->";
+/** The marker comments carried before RevEngine dropped "prime" from its name. They are still recognised, never written. */
+export const LEGACY_MARKER = "<!-- rev-engine-prime -->";
+
+/** Whether a review or comment body carries this action's marker, new or legacy. */
+export function hasMarker(body: string): boolean {
+  return body.includes(MARKER) || body.includes(LEGACY_MARKER);
+}
 
 /** Keeps the block well inside GitHub's size limit for a review body. */
 const MAX_FINDINGS_BLOCK_CHARS = 20_000;
@@ -183,7 +190,7 @@ const REPEAT_SIMILARITY = 0.45;
 
 /** An earlier comment's title and detail, without its severity label and marker. */
 function commentText(body: string): string {
-  return body.replace(MARKER, "").replace(/^\s*\*\*(high|medium|low) severity(, [\w -]+)?\.\s*/i, "");
+  return body.replace(LEGACY_MARKER, "").replace(MARKER, "").replace(/^\s*\*\*(high|medium|low) severity(, [\w -]+)?\.\s*/i, "");
 }
 
 /**
@@ -196,7 +203,7 @@ export function earlierComment(finding: Finding, existing: ExistingComment[], se
   const start = Math.min(finding.start_line, finding.end_line);
   const end = Math.max(finding.start_line, finding.end_line);
   return existing.find((comment) => {
-    if (comment.path !== finding.file || comment.line === null || !comment.body.includes(MARKER)) return false;
+    if (comment.path !== finding.file || comment.line === null || !hasMarker(comment.body)) return false;
     if (comment.id !== undefined && settled.has(comment.id)) return false;
     if ((comment.start_line ?? comment.line) > end || comment.line < start) return false;
     return textSimilarity(`${finding.title} ${finding.detail}`, commentText(comment.body)) >= REPEAT_SIMILARITY;

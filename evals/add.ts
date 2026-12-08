@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { Finding } from "../action/comments.ts";
+import { hasMarker, type Finding } from "../action/comments.ts";
 import type { EvalCase, Expectation, ReviewRef } from "./lib.ts";
 
 const exec = promisify(execFile);
@@ -34,7 +34,7 @@ interface ActionReview {
 /** The action's review of this pull request: the one named, or the latest. Null when there is none. */
 async function actionReview(repo: string, pr: number, id?: string): Promise<ActionReview | null> {
   const reviews = JSON.parse(await gh("api", "--paginate", "--slurp", `repos/${repo}/pulls/${pr}/reviews`)) as Array<Array<{ id: number; html_url: string; submitted_at: string; body: string }>>;
-  const ours = reviews.flat().filter((review) => review.body.includes("<!-- rev-engine-prime -->") && (!id || String(review.id) === id));
+  const ours = reviews.flat().filter((review) => hasMarker(review.body) && (!id || String(review.id) === id));
   const review = ours.at(-1);
   if (!review) {
     if (id) throw new Error(`review ${id} is not a review by the action on ${repo}#${pr}`);
@@ -51,7 +51,11 @@ async function actionReview(repo: string, pr: number, id?: string): Promise<Acti
  */
 async function savedDetails(repo: string, pr: number, before?: string): Promise<{ findings: Finding[]; fit: string | null } | null> {
   try {
-    const artifacts = JSON.parse(await gh("api", `repos/${repo}/actions/artifacts?name=rev-engine-prime-pr-${pr}&per_page=50`, "--jq", ".artifacts")) as Array<{ created_at: string; archive_download_url: string }>;
+    // Runs from before RevEngine dropped "prime" from its name saved their findings under the old artifact name.
+    const artifacts: Array<{ created_at: string; archive_download_url: string }> = [];
+    for (const name of [`rev-engine-pr-${pr}`, `rev-engine-prime-pr-${pr}`]) {
+      artifacts.push(...JSON.parse(await gh("api", `repos/${repo}/actions/artifacts?name=${name}&per_page=50`, "--jq", ".artifacts")));
+    }
     const url = artifacts.filter((artifact) => !before || artifact.created_at <= before).sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.archive_download_url;
     if (!url) return null;
     const directory = await mkdtemp(join(tmpdir(), "eval-add-"));

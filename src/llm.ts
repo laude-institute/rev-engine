@@ -128,7 +128,7 @@ export function createChat(options: ClientOptions): Chat {
       method: "POST",
       // A redirect must never forward reviewed code to a destination the operator did not choose.
       redirect: "error",
-      headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json", "x-title": "rev-engine-prime" },
+      headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json", "x-title": "rev-engine" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });

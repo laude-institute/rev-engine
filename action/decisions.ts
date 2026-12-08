@@ -1,7 +1,7 @@
 // Works out the maintainer's decisions on earlier reviews of a pull request, from
 // the reviews, their threads and the review evaluation comments. No network calls
 // here, so all of it can be unit tested; collect.ts fetches the data.
-import { MARKER } from "./comments.ts";
+import { hasMarker } from "./comments.ts";
 
 // The same list as src/prior.ts. The action folder is mounted on its own, so it
 // does not import from src.
@@ -246,7 +246,7 @@ function capped(findings: Array<{ entry: Omit<PriorEntry, "id">; order: number }
  */
 export function collectDecisions(sources: Sources): PriorDecisions {
   const ours = sources.reviews
-    .filter((review) => review.author === sources.bot && review.body.includes(MARKER))
+    .filter((review) => review.author === sources.bot && hasMarker(review.body))
     .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
   const roundOf = new Map(ours.map((review, index) => [review.id, index + 1]));
   const findings = new Map<string, Finding>();
