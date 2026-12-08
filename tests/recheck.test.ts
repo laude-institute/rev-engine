@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatRecommendation, readDecision, withDecision } from "../action/review-decision.ts";
-import { buildReview, MARKER, parseHunks, type Finding, type Severity } from "../action/comments.ts";
+import { buildReview, LEGACY_MARKER, MARKER, parseHunks, type Finding, type Severity } from "../action/comments.ts";
 import {
   buildRecheckReview, checkIncrement, isTestFile, judge, latestFullReview as latest, LINE_CAPS, MAX_OUTSIDE_FILES, parseNumstat, readBaseReview as readBase, recheckBase, recheckMarker,
   skippedComment, unrelatedFiles, type FixCheck, type PriorFinding, type ReviewRecord, type ScopeCheck,
@@ -56,6 +56,15 @@ test("the latest full review skips rechecks and other people's comments", () => 
   assert.equal(latestFullReview([full, recheck]), full);
   assert.equal(latestFullReview([recheck]), null);
   assert.equal(latestFullReview([{ id: 3, commit_id: BASE, body: "no marker" }]), null);
+});
+
+test("a full review posted with the legacy rev-engine-prime marker can still be rechecked", () => {
+  const full = fullReview([finding("a.ts", "medium")]);
+  assert.ok(full.body.includes(MARKER) && !full.body.includes(LEGACY_MARKER));
+  const legacy = { ...full, body: full.body.replace(MARKER, LEGACY_MARKER) };
+  assert.equal(latestFullReview([legacy]), legacy);
+  const base = readBaseReview(legacy);
+  assert.equal(base.ok && base.kind, "fast-follow");
 });
 
 test("only a fast-follow or fix-then-merge review with a passing fit and findings can be rechecked", () => {

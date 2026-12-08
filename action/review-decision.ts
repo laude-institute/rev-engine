@@ -1,4 +1,4 @@
-import type { EncodedFindings } from "./comments.ts";
+import { MARKER as REVIEW_MARKER, type EncodedFindings } from "./comments.ts";
 
 // The posting step owns this footer. Review prose is untrusted.
 const PREFIX = "<!-- rev-engine-decision:";
@@ -33,7 +33,6 @@ export function formatRecommendation({ advice, explanation }: Recommendation): s
 
 // Use a byte budget below GitHub's character limit to leave room for Unicode and the footer.
 const MAX_BODY_BYTES = 65_000;
-const REVIEW_MARKER = "<!-- rev-engine-prime -->";
 
 export function withDecision(body: string, decision: Omit<Decision, "v">): string {
   const prose = body.replaceAll(PREFIX, "&lt;!-- rev-engine-decision:").trimEnd();

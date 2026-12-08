@@ -113,6 +113,11 @@ advice (`advice`), whether the fit check passed (`fits`), and the earlier
 reviewed commit (`base`, null for a full review). A full review can also
 carry the bounded findings needed for a recheck.
 
+To find the action's reviews among the bot's, look for the marker
+`<!-- rev-engine -->` in the body. Reviews and comments posted before
+RevEngine dropped "prime" from its name carry `<!-- rev-engine-prime -->`
+instead; accept either.
+
 Read the decision only from a review posted by the expected bot. Require a
 single final decision record and validate the version, repository, PR, and
 reviewed commit against the GitHub review. Require a fresh full review when

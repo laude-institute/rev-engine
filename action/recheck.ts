@@ -8,7 +8,7 @@
 //   - it refuses a fix that is too big to be a fix, and does not clear when it changes files the findings were not
 //     about unless a fix for a finding needed them (the model says which, and the review shows it);
 //   - it clears only when every earlier finding is fixed and the new commits add little and nothing above low severity.
-import { MARKER, type Finding, type Severity } from "./comments.ts";
+import { hasMarker, MARKER, type Finding, type Severity } from "./comments.ts";
 import { formatRecommendation, readDecision, type Recommendation, type ReviewIdentity } from "./review-decision.ts";
 
 /** A recheck names the full review it follows on a line of its own, so Auto-merge can tell it from a full review. */
@@ -39,7 +39,7 @@ export interface ReviewRecord {
 
 /** Keep an invalid or legacy latest review so it cannot silently fall back to an older full review. */
 export function latestFullReview(reviews: ReviewRecord[], identity: ReviewIdentity): ReviewRecord | null {
-  return reviews.filter((review) => review.body.includes(MARKER) && readDecision(review.body, identity, review.commit_id)?.mode !== "recheck").at(-1) ?? null;
+  return reviews.filter((review) => hasMarker(review.body) && readDecision(review.body, identity, review.commit_id)?.mode !== "recheck").at(-1) ?? null;
 }
 
 export type BaseReview =

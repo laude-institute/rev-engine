@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MARKER } from "../action/comments.ts";
+import { LEGACY_MARKER, MARKER } from "../action/comments.ts";
 import { collectDecisions, evaluationLines, fitAnswer, findingTitle, MAX_ENTRIES, MAX_REASON_CHARS, shortReason, type Sources, type ThreadRecord } from "../action/decisions.ts";
 
 const BOT = "github-actions[bot]";
@@ -75,6 +75,17 @@ test("counts only threads of the action's own reviews", () => {
   }));
   assert.deepEqual(prior.entries.map((entry) => entry.title), ["Ours."]);
   assert.equal(prior.entries[0]!.decision, "wont_fix");
+});
+
+test("counts threads of the action's reviews that carry the legacy marker", () => {
+  const prior = collectDecisions(sources({
+    reviews: [review(1, "2026-10-01T00:00:00Z", `### Automated review\n\n${LEGACY_MARKER}`), review(2, "2026-10-01T01:00:00Z")],
+    threads: [
+      thread(1, "Before the rename", [{ author: MAINTAINER, body: "**Fixed** in abc1234." }]),
+      thread(2, "After the rename", [{ author: MAINTAINER, body: "**Won't fix.** By design." }]),
+    ],
+  }));
+  assert.deepEqual(prior.entries.map((entry) => [entry.title, entry.decision]), [["Before the rename.", "fixed"], ["After the rename.", "wont_fix"]]);
 });
 
 test("reads decisions from a maintainer's review evaluation", () => {
