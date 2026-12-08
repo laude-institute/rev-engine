@@ -4,7 +4,7 @@ import { parseMergeVerdict } from "../src/merge-verdict.ts";
 import { formatRecommendation, withDecision } from "../action/review-decision.ts";
 import { readBaseReview } from "../action/recheck.ts";
 import { textSimilarity } from "../src/findings.ts";
-import { buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation as decide, commentBody, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
+import { buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation as decide, commentBody, LEGACY_MARKER, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
 
 const recommendation = (...args: Parameters<typeof decide>) => formatRecommendation(decide(...args));
 
@@ -72,6 +72,13 @@ test("an earlier comment counts only on overlapping lines, in nearly the same wo
   // Comments by people, and comments whose code has since changed, do not count.
   assert.equal(earlierComment(raised, [{ path: "src/a.ts", line: 12, start_line: 11, body: "The cache is never cleared. Entries stay after the user logs out." }]), null);
   assert.equal(earlierComment(raised, [{ ...earlier[0]!, line: null }]), null);
+});
+
+test("an earlier comment with the legacy marker still counts as a repeat", () => {
+  const raised = finding("src/a.ts", 11, 12, "medium", "The cache is never cleared", "Entries stay after the user logs out.");
+  const body = commentBody(raised).replace(MARKER, LEGACY_MARKER);
+  assert.ok(body.includes(LEGACY_MARKER) && !body.includes(MARKER));
+  assert.equal(earlierComment(raised, [{ id: 7, path: "src/a.ts", line: 12, start_line: 11, body, html_url: "https://example.com/c7" }])?.id, 7);
 });
 
 test("a new problem on lines an earlier comment covered is posted, and a repeat is listed with a link", () => {
