@@ -304,7 +304,7 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
     const found = dedupe(proposals);
     const cited = new Set(found.map((candidate) => candidate.file));
     const quiet = [...changed.keys()].filter((file) => !cited.has(file) && !GENERATED.test(file)).slice(0, MAX_FILES_LISTED);
-    await reviewAgain(config.followUpModel, `follow-up (${config.followUpModel})`, followUpSection(found, quiet));
+    await reviewAgain(config.followUpModel, `follow-up (${config.followUpModel})`, withTestScope(followUpSection(found, quiet), config.tests));
   } else if (config.followUpModel) {
     log("follow-up skipped: too little review time is left");
   }

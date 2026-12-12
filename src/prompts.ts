@@ -171,6 +171,7 @@ const FOCUSED_TEST_EDITS: Array<[string, string]> = [
   ["- Tests that are missing or cannot fail,", "- Missing tests for the main success path or for failures that will happen in ordinary use, tests that cannot fail,"],
   ["- New behavior with no test, and tests that check too little to fail when the code is wrong.", "- A main success path or ordinary failure with no test, unless a finding already covers it, and tests that check too little to fail when the code is wrong."],
   ["a missing or weak test,", "a missing test for the main success path or an ordinary failure, a weak test,"],
+  ["- Tests that would still pass if the code under test were broken, and cases the neighboring tests cover that the new tests lack.", "- Tests that would still pass if the code under test were broken, and a main success path or ordinary failure with no test."],
 ];
 
 /**

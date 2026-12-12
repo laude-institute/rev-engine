@@ -359,6 +359,9 @@ test("after a blockers-only review, a recheck holds the merge only for those fin
   assert.match(formatRecommendation(open.recommendation), /fix, then merge\.\*\* 1 finding that held the merge is not fully fixed\./);
   const unrelated = judge(blockers, fixedAll, [], ["b.ts"], [], "blockers");
   assert.equal(unrelated.clear, false);
+  assert.match(formatRecommendation(unrelated.recommendation), /merge and fast-follow\.\*\* The new commits also change 1 file that no earlier finding needed \(`b.ts`\)/);
+  const both = judge(blockers, [{ id: "F1", state: "open", reason: "Untouched." }], [finding("a.ts", "high")], [], [], "blockers");
+  assert.match(formatRecommendation(both.recommendation), /fix, then merge\.\*\* 1 finding that held the merge is not fully fixed\./, "an unfixed blocker is named before a new high finding");
   assert.equal(judge(blockers, fixedAll, [finding("a.ts", "medium")]).clear, false, "the default gate is unchanged");
 });
 

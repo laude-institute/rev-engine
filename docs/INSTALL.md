@@ -92,7 +92,7 @@ Start one automatically on a push by running the action with `mode: recheck` on 
 | `max-findings` | `10` | Cap on findings that get a comment. The rest join the collapsed section. |
 | `fit` | `on` | Say whether the change belongs in the project. |
 | `merge-verdict` | `off` | Have the model weigh the findings for the merge advice, in place of the plain rules. |
-| `blockers-only` | `off` | With `merge-verdict: on`, comment only on the findings that must be fixed before the merge and on every high severity finding, list the rest as advice, and have a recheck check only those findings. A review whose merge verdict is missing posts every finding as usual. |
+| `blockers-only` | `off` | With `merge-verdict: on`, comment only on the findings that must be fixed before the merge and on every high severity finding, list the rest as advice, and have a recheck check only those findings. `min-severity` and `max-findings` then do not apply. A review whose merge verdict is missing posts every finding as usual. |
 | `tests` | `thorough` | How much the review asks for missing tests: `thorough` for every new behavior, branch and error path, or `focused` for the main success path and ordinary failures, as one finding. |
 | `time-budget` | `780` | Seconds allowed for the review. |
 | `command` | `/review` | A comment starts a review only when it is this text, or this text followed by a space. The word after it, `agent` or `human`, picks the review. |

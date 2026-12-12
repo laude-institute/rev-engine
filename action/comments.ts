@@ -217,7 +217,7 @@ export interface ReviewParts {
   advice?: Advice;
   /** With blockers-only, the files of the findings listed as advice, so a recheck counts a fix there as on a finding's file. */
   adviceFiles?: string[];
-  /** "blockers" when only the findings that hold the merge got comments and were recorded for a recheck. */
+  /** "blockers" when only the findings that hold the merge, every high severity finding among them, got comments and were recorded for a recheck. */
   gate?: "blockers";
 }
 
@@ -238,8 +238,10 @@ export interface ReviewInput {
   /** Ids of earlier decided findings that this review's verifier found repeated, one per finding left out. */
   decided?: string[];
   /**
-   * Comment only on the findings the merge verdict says must be fixed first, and record only those for a recheck.
-   * The rest are listed in the summary as advice. Without a merge verdict, every finding is posted as usual.
+   * Comment only on the findings that hold the merge, and record only those for a recheck: the ones the merge verdict
+   * says must be fixed first, and every high severity finding, which can turn a "ship it" into "fix, then merge". The
+   * rest are listed in the summary as advice. min-severity and max-findings do not apply. Without a merge verdict,
+   * every finding is posted as usual.
    */
   blockersOnly?: boolean;
 }
@@ -311,11 +313,6 @@ export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdic
   return { advice: "merge", explanation: "The review found nothing of medium or high severity." };
 }
 
-/**
- * `links` holds the address of each line comment, in the order of the comments
- * this returns. They exist only once the review is posted, so the review is
- * built once without them and its summary is rebuilt with them afterwards.
- */
 const MAX_ADVICE_FILES = 50;
 const MAX_ADVICE_FILE_CHARS = 300;
 
@@ -338,6 +335,11 @@ export function withHighBlockers(verdict: MergeVerdict, findings: Finding[]): Me
   return { ...verdict, verdict: verdict.verdict === "ship_it" ? "fix_first" : verdict.verdict, summary, blocking: [...blocking, ...highs].sort((a, b) => a - b) };
 }
 
+/**
+ * `links` holds the address of each line comment, in the order of the comments
+ * this returns. They exist only once the review is posted, so the review is
+ * built once without them and its summary is rebuilt with them afterwards.
+ */
 export function buildReview(rawInput: ReviewInput, links: Array<string | undefined> = []): ReviewParts {
   const gated = Boolean(rawInput.blockersOnly && rawInput.mergeVerdict && MERGE_ADVICE[rawInput.mergeVerdict.verdict]);
   const input = gated ? { ...rawInput, mergeVerdict: withHighBlockers(rawInput.mergeVerdict!, rawInput.findings) } : rawInput;
@@ -412,7 +414,7 @@ export function buildReview(rawInput: ReviewInput, links: Array<string | undefin
   if (collapsed.length) {
     const one = collapsed.length === 1;
     const summary = gated
-      ? `${count(collapsed.length, "more finding")} that ${one ? "does" : "do"} not hold the merge${serious.length > shown.length ? " or past the limit on comments" : ""}, advice to take up or leave`
+      ? `${count(collapsed.length, "more finding")} that ${one ? "does" : "do"} not hold the merge, advice to take up or leave`
       : `${count(collapsed.length, "more finding")}, ${serious.length > shown.length ? "less severe or past the limit on comments" : "less severe"}`;
     lines.push(`<details>\n<summary>${summary}</summary>\n\n${collapsed.map(listed).join("\n")}\n\n</details>`);
   }
