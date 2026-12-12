@@ -215,6 +215,8 @@ export interface ReviewParts {
   comments: LineComment[];
   recheckFindings?: EncodedFindings | null;
   advice?: Advice;
+  /** With blockers-only, the files of the findings listed as advice, so a recheck counts a fix there as on a finding's file. */
+  adviceFiles?: string[];
   /** "blockers" when only the findings that hold the merge got comments and were recorded for a recheck. */
   gate?: "blockers";
 }
@@ -241,8 +243,6 @@ export interface ReviewInput {
    */
   blockersOnly?: boolean;
 }
-
-const WEIGHED = ["ship_it", "fix_first", "not_safe"];
 
 function location(finding: Finding): string {
   return finding.start_line === finding.end_line ? `${finding.file}:${finding.start_line}` : `${finding.file}:${finding.start_line}-${finding.end_line}`;
@@ -316,7 +316,31 @@ export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdic
  * this returns. They exist only once the review is posted, so the review is
  * built once without them and its summary is rebuilt with them afterwards.
  */
-export function buildReview(input: ReviewInput, links: Array<string | undefined> = []): ReviewParts {
+const MAX_ADVICE_FILES = 50;
+const MAX_ADVICE_FILE_CHARS = 300;
+
+/** The distinct files of the advice findings, bounded to fit in the decision record. A file past the bounds is left out. */
+function adviceFilesOf(findings: Finding[]): string[] {
+  return [...new Set(findings.map((finding) => finding.file))].filter((file) => file.length <= MAX_ADVICE_FILE_CHARS).slice(0, MAX_ADVICE_FILES);
+}
+
+/**
+ * With blockers-only, every high severity finding holds the merge, whatever the merge verdict said, so a review that
+ * shows only blockers can never hide one. A verdict that held nothing becomes "fix_first" when there is one.
+ */
+export function withHighBlockers(verdict: MergeVerdict, findings: Finding[]): MergeVerdict {
+  const blocking = new Set(verdict.verdict === "ship_it" ? [] : verdict.blocking ?? []);
+  const highs = findings.flatMap((finding, index) => finding.severity === "high" && !blocking.has(index) ? [index] : []);
+  if (!highs.length) return verdict;
+  const summary = verdict.verdict === "ship_it"
+    ? `${highs.length === 1 ? "A high severity finding holds" : `${highs.length} high severity findings hold`} the merge.`
+    : verdict.summary;
+  return { ...verdict, verdict: verdict.verdict === "ship_it" ? "fix_first" : verdict.verdict, summary, blocking: [...blocking, ...highs].sort((a, b) => a - b) };
+}
+
+export function buildReview(rawInput: ReviewInput, links: Array<string | undefined> = []): ReviewParts {
+  const gated = Boolean(rawInput.blockersOnly && rawInput.mergeVerdict && MERGE_ADVICE[rawInput.mergeVerdict.verdict]);
+  const input = gated ? { ...rawInput, mergeVerdict: withHighBlockers(rawInput.mergeVerdict!, rawInput.findings) } : rawInput;
   const blocking = new Set<Finding>();
   if (input.mergeVerdict?.verdict === "fix_first" || input.mergeVerdict?.verdict === "not_safe") {
     for (const index of input.mergeVerdict.blocking ?? []) {
@@ -324,12 +348,12 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
       if (finding) blocking.add(finding);
     }
   }
-  const gated = Boolean(input.blockersOnly && input.mergeVerdict && WEIGHED.includes(input.mergeVerdict.verdict));
   // The findings arrive most severe first, so the cap keeps the most severe.
   const serious = gated
     ? input.findings.filter((finding) => blocking.has(finding))
     : input.findings.filter((finding) => SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[input.minSeverity]);
-  const shown = serious.slice(0, input.maxComments);
+  // A blocker is never cut by the cap on comments, so it can never be listed as advice.
+  const shown = gated ? serious : serious.slice(0, input.maxComments);
   const collapsed = input.findings.filter((finding) => !shown.includes(finding));
   // A finding an open earlier comment already raised is listed with a link to it, never dropped.
   const repeats = shown.flatMap((finding) => {
@@ -396,7 +420,7 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
   const recorded = gated ? input.findings.filter((finding) => blocking.has(finding)) : input.findings;
   return {
     body: `${sections.join("\n\n")}\n\n${MARKER}`, comments, recheckFindings: collectRecheckFindings(recorded, blocking), advice: decision.advice,
-    ...(gated ? { gate: "blockers" as const } : {}),
+    ...(gated ? { gate: "blockers" as const, adviceFiles: adviceFilesOf(input.findings.filter((finding) => !blocking.has(finding))) } : {}),
   };
 }
 
@@ -404,7 +428,7 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
 export function withoutLineComments(parts: ReviewParts): ReviewParts {
   if (!parts.comments.length) return parts;
   const moved = parts.comments.map((comment) => `- \`${comment.path}:${comment.start_line ? `${comment.start_line}-` : ""}${comment.line}\` ${comment.body.replace(MARKER, "").trim().replace(/\n+/g, " ")}`).join("\n");
-  return { body: `${parts.body.replace(MARKER, "").trim()}\n\nGitHub did not accept the comments on lines, so they are listed here:\n\n${moved}\n\n${MARKER}`, comments: [], recheckFindings: parts.recheckFindings, advice: parts.advice, ...(parts.gate ? { gate: parts.gate } : {}) };
+  return { body: `${parts.body.replace(MARKER, "").trim()}\n\nGitHub did not accept the comments on lines, so they are listed here:\n\n${moved}\n\n${MARKER}`, comments: [], recheckFindings: parts.recheckFindings, advice: parts.advice, ...(parts.gate ? { gate: parts.gate, adviceFiles: parts.adviceFiles } : {}) };
 }
 
 /** Room under GitHub's limit of 65,536 characters for a review body. */

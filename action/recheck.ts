@@ -49,7 +49,7 @@ export function latestFullReview(reviews: ReviewRecord[], identity: ReviewIdenti
 export type Gate = "all" | "blockers";
 
 export type BaseReview =
-  | { ok: true; kind: BaseKind; commit: string; findings: Finding[]; gate: Gate }
+  | { ok: true; kind: BaseKind; commit: string; findings: Finding[]; gate: Gate; adviceFiles: string[] }
   | { ok: false; reason: string };
 
 /** Whether a full review can be rechecked, and what it found. */
@@ -68,7 +68,7 @@ export function readBaseReview(review: ReviewRecord | null, identity: ReviewIden
   const encoded = decision.findings;
   if (!encoded) return { ok: false, reason: "The latest full review does not list its findings in a form a recheck can read, as reviews from before rechecks existed do not." };
   if (encoded.truncated) return { ok: false, reason: "The latest full review had too many findings for a recheck to be sure it checks them all." };
-  return { ok: true, kind, commit: review.commit_id, findings: encoded.findings, gate: decision.gate === "blockers" ? "blockers" : "all" };
+  return { ok: true, kind, commit: review.commit_id, findings: encoded.findings, gate: decision.gate === "blockers" ? "blockers" : "all", adviceFiles: decision.advice_files ?? [] };
 }
 
 export interface ChangedFile {
@@ -172,7 +172,7 @@ export function unrelatedFiles(outside: string[], scope: ScopeCheck[]): string[]
  */
 export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[], outside: string[] = [], scope: ScopeCheck[] = [], gate: Gate = "all"): RecheckResult {
   if (gate === "blockers") return judgeBlockers(prior, checks, added, outside, scope);
-  const unfixed = prior.filter((finding) => (checks.find((check) => check.id === finding.id)?.state ?? "open") !== "fixed");
+  const unfixed = unfixedOf(prior, checks);
   const unrelated = unrelatedFiles(outside, scope);
   const worse = (severity: Severity) => [...unfixed, ...added].filter((finding) => finding.severity === severity).length;
   const high = worse("high");
@@ -187,15 +187,24 @@ export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[
   } else if (medium) {
     explanation = `${count(medium, "medium severity finding")} can be fixed after the merge.`;
   } else if (unrelated.length) {
-    explanation = `The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
+    explanation = unrelatedExplanation(unrelated);
   } else {
     explanation = `The new commits add ${count(added.length, "low severity finding")}, more than a recheck clears (${MAX_NEW_FINDINGS}). They can be fixed after the merge.`;
   }
   return { clear, unfixed, added, unrelated, recommendation: { advice, explanation }, gate };
 }
 
+/** The earlier findings the commits did not fully fix. A finding with no answer is open. */
+function unfixedOf(prior: PriorFinding[], checks: FixCheck[]): PriorFinding[] {
+  return prior.filter((finding) => (checks.find((check) => check.id === finding.id)?.state ?? "open") !== "fixed");
+}
+
+function unrelatedExplanation(unrelated: string[]): string {
+  return `The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
+}
+
 function judgeBlockers(prior: PriorFinding[], checks: FixCheck[], added: Finding[], outside: string[], scope: ScopeCheck[]): RecheckResult {
-  const unfixed = prior.filter((finding) => (checks.find((check) => check.id === finding.id)?.state ?? "open") !== "fixed");
+  const unfixed = unfixedOf(prior, checks);
   const unrelated = unrelatedFiles(outside, scope);
   const high = added.filter((finding) => finding.severity === "high").length;
   const clear = !unfixed.length && !unrelated.length && !high;
@@ -213,7 +222,7 @@ function judgeBlockers(prior: PriorFinding[], checks: FixCheck[], added: Finding
     explanation = `The new commits add ${count(high, "high severity finding")}, to fix first.`;
   } else {
     advice = "merge and fast-follow";
-    explanation = `The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
+    explanation = unrelatedExplanation(unrelated);
   }
   return { clear, unfixed, added, unrelated, recommendation: { advice, explanation }, gate: "blockers" };
 }

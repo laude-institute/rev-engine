@@ -42,7 +42,7 @@ else if (process.env.NUMSTAT_OK?.trim() === "false") {
   await skip("The full review's commit is no longer in this branch's history, as after a force push, so the new commits cannot be told apart from the reviewed ones.");
 } else {
   const files = parseNumstat(await readFile(required("NUMSTAT_PATH"), "utf8"));
-  const increment = checkIncrement(files, review.kind, review.findings.map((finding) => finding.file));
+  const increment = checkIncrement(files, review.kind, [...review.findings.map((finding) => finding.file), ...review.adviceFiles]);
   if (!increment.ok) await skip(increment.reason);
   else {
     const prior: PriorFinding[] = review.findings.map((finding, index) => ({ ...finding, id: `F${index + 1}` }));

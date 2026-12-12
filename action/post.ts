@@ -104,7 +104,7 @@ function fullDecision(parts: ReviewParts, input: ReviewInput): string {
   return withDecision(parts.body, {
     repo: nwo, pr: Number(number), head, mode: "human",
     advice: parts.advice, fits: input.fit?.verdict === "fits",
-    base: null, findings: parts.recheckFindings, ...(parts.gate ? { gate: parts.gate } : {}),
+    base: null, findings: parts.recheckFindings, ...(parts.gate ? { gate: parts.gate, advice_files: parts.adviceFiles ?? [] } : {}),
   });
 }
 

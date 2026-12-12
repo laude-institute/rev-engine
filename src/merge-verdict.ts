@@ -43,7 +43,7 @@ A finding has to be fixed before the merge when it is right and at least one of 
 - The change does not do what its title and description say it is for, in a case that occurs in ordinary use.
 - The change breaks something that worked before it.
 - The problem gives a wrong result, loses or corrupts data, crashes, exposes what must stay private, or lets someone do what they are not allowed to, on a path that people will take.
-- The change widens who can read or change something: a new permission, grant, role or token scope; a relaxed access, row-level security or validation check; a secret or credential handed to code that did not have it; or untrusted code, input or a third-party action given more power. Hold the merge for this even when no one is shown misusing it. Access that the receiving party already has is not a widening.
+- The change widens who can read or change something: a new permission, grant, role or token scope; a relaxed access or row-level security check; a secret or credential handed to code that did not have it; or untrusted code, input or a third-party action given more power. Hold the merge for this even when no one is shown misusing it. Access that the receiving party already has is not a widening.
 - The problem is costly to correct once merged: a migration, a stored format, a public interface, or anything else that others will build on or that cannot be taken back.
 - The project's own rules say that a change like this must not merge without it.
 

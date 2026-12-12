@@ -54,10 +54,10 @@ inputs:
     description: Set to "on" to have the model weigh the findings for the merge advice, in place of the plain rules on their severities.
     default: "off"
   blockers-only:
-    description: Set to "on", with merge-verdict "on", to comment on the lines of only the findings the merge verdict says must be fixed before the merge, and list the rest in the summary as advice that does not hold the merge. A recheck after such a review then checks only those findings, and holds the merge only for a high severity finding in the new commits. A review whose merge verdict is missing posts every finding as usual.
+    description: Set to "on", with merge-verdict "on", to comment on the lines of only the findings the merge verdict says must be fixed before the merge, and every high severity finding, and list the rest in the summary as advice that does not hold the merge. A recheck after such a review then checks only those findings, and holds the merge only for a high severity finding in the new commits. A review whose merge verdict is missing posts every finding as usual.
     default: "off"
   tests:
-    description: How much the review asks for missing tests. "thorough" asks for a test of every new behavior, branch and error path. "focused" asks only for tests of the main success path and of failures that happen in ordinary use, as one finding for the change.
+    description: How much the review asks for missing tests. "thorough" asks for a test of every new behavior, branch and error path. "focused" asks only for tests of the main success path and of failures that happen in ordinary use, as one finding for the change. Agent reviews, which run a separate swarm, ignore it.
     default: thorough
   time-budget:
     description: Seconds allowed for the review.

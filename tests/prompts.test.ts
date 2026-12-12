@@ -49,6 +49,11 @@ test("a focused test scope narrows each request for missing tests and keeps the 
   assert.ok(!withTestScope(SECOND_LOOK, "focused").includes("- Tests that are missing or cannot fail,"));
   assert.match(withTestScope(SECOND_LOOK, "focused"), /- Missing tests for the main success path or for failures that will happen in ordinary use, tests that cannot fail,/);
   assert.ok(!withTestScope(SMALL_PROBLEMS, "focused").includes("- New behavior with no test,"));
+  assert.match(withTestScope(SMALL_PROBLEMS, "focused"), /- A main success path or ordinary failure with no test, unless a finding already covers it,/);
+  // A reworded prompt would leave its focused edit silently undone, so each prompt that asks for tests must change.
+  for (const text of [REVIEWER_SYSTEM, reviewerSystem("tests"), SECOND_LOOK, SMALL_PROBLEMS, sweepMessage(1, 2, "- a.ts: line 3", true)]) {
+    assert.notEqual(withTestScope(text, "focused"), text);
+  }
   assert.match(withTestScope(sweepMessage(1, 2, "- a.ts: line 3", true), "focused"), /a missing test for the main success path or an ordinary failure, a weak test,/);
   assert.equal(withTestScope(sweepMessage(1, 2, "- a.ts: line 3", false), "focused"), sweepMessage(1, 2, "- a.ts: line 3", false));
 });

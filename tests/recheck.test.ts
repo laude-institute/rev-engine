@@ -366,12 +366,15 @@ test("a blockers-only review's decision record says so, and a recheck reads it",
   const fit = { verdict: "fits", summary: "It belongs.", reasons: [] };
   const findings = [finding("a.ts", "medium", "Optional"), finding("b.ts", "medium", "Blocking")];
   const parts = buildReview({ ...fullInput(findings), fit, mergeVerdict: { verdict: "fix_first", summary: "Fix it.", blocking: [1] }, blockersOnly: true });
-  const body = withDecision(parts.body, { ...identity, head: BASE, mode: "human", advice: parts.advice!, fits: true, base: null, findings: parts.recheckFindings, gate: parts.gate });
+  const body = withDecision(parts.body, { ...identity, head: BASE, mode: "human", advice: parts.advice!, fits: true, base: null, findings: parts.recheckFindings, gate: parts.gate, advice_files: parts.adviceFiles });
   assert.equal(readDecision(body, identity, BASE)?.gate, "blockers");
   const review = readBaseReview({ id: 1, commit_id: BASE, body });
   assert.ok(review.ok);
   assert.equal(review.gate, "blockers");
   assert.deepEqual(review.findings.map((item) => item.title), ["Blocking"]);
+  assert.deepEqual(review.adviceFiles, ["a.ts"]);
+  assert.deepEqual(checkIncrement([{ path: "a.ts", added: 3, deleted: 1 }], review.kind, [...review.findings.map((item) => item.file), ...review.adviceFiles]),
+    { ok: true, lines: 4, outside: [] }, "a fix of an advice finding is on a finding's file, not unrelated work");
   const usual = readBaseReview(fullReview(findings));
   assert.ok(usual.ok);
   assert.equal(usual.gate, "all");
@@ -382,4 +385,6 @@ test("a decision record with an unknown gate, or a gate on a recheck, is not tru
   assert.equal(readDecision(forged({ mode: "human", base: null, gate: "everything" }), identity, BASE), null);
   assert.equal(readDecision(forged({ mode: "recheck", base: HEAD, gate: "blockers" }), identity, BASE), null);
   assert.equal(readDecision(forged({ mode: "human", base: null, gate: "blockers" }), identity, BASE)?.gate, "blockers");
+  assert.equal(readDecision(forged({ mode: "human", base: null, gate: "blockers", advice_files: [1] }), identity, BASE), null);
+  assert.equal(readDecision(forged({ mode: "human", base: null, advice_files: ["a.ts"] }), identity, BASE), null, "advice files only come with the blockers gate");
 });
