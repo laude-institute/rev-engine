@@ -28,6 +28,7 @@ import {
   SMALL_PROBLEMS,
   sweepMessage,
   followUpSection,
+  withTestScope,
   VERIFIER_SYSTEM,
   reviewerPrompt,
   submitReview,
@@ -36,6 +37,7 @@ import {
   verifierPrompt,
   type ProjectRule,
   type PullRequestInfo,
+  type TestScope,
 } from "./prompts.ts";
 import { proposeFixes, type Fix } from "./fixes.ts";
 import { loadPrior, repeatNote } from "./prior.ts";
@@ -83,14 +85,15 @@ function logDropped(step: string, before: Candidate[], after: Candidate[], log: 
  * Asks the reviewer to look again, naming the changed files it never opened.
  * The first pass's findings are kept beside the second pass's; the reduction step merges repeats.
  */
-function secondLookFor(workspace: Workspace, changedFiles: string[], smallProblems = false): SecondLook {
+function secondLookFor(workspace: Workspace, changedFiles: string[], smallProblems = false, tests: TestScope = "thorough"): SecondLook {
+  const secondLook = withTestScope(SECOND_LOOK, tests);
   return {
     message: (round) => {
-      if (round === 2 && smallProblems) return SMALL_PROBLEMS;
+      if (round === 2 && smallProblems) return withTestScope(SMALL_PROBLEMS, tests);
       if (round > 1) return null;
       const unopened = changedFiles.filter((file) => !workspace.opened.has(file) && !GENERATED.test(file));
-      if (!unopened.length) return SECOND_LOOK;
-      return `${SECOND_LOOK}\n\nChanged files you have not opened yet. The diff shows only the changed lines, so open the ones that hold code, tests or configuration:\n${fileList(unopened)}`;
+      if (!unopened.length) return secondLook;
+      return `${secondLook}\n\nChanged files you have not opened yet. The diff shows only the changed lines, so open the ones that hold code, tests or configuration:\n${fileList(unopened)}`;
     },
     combine: combineSubmissions,
   };
@@ -138,10 +141,10 @@ export function sweepRounds(changed: ChangedLines): string[] {
     `- ${file}: ${hunks.map(([start, end]) => start === end ? `line ${start}` : `lines ${start} to ${end}`).join(", ")}`).join("\n"));
 }
 
-function sweepFor(changed: ChangedLines, mode: SecondLookMode): SecondLook {
+function sweepFor(changed: ChangedLines, mode: SecondLookMode, tests: TestScope = "thorough"): SecondLook {
   const rounds = sweepRounds(changed);
   return {
-    message: (round) => round <= rounds.length ? sweepMessage(round, rounds.length, rounds[round - 1]!, mode === "sweep-low") : null,
+    message: (round) => round <= rounds.length ? withTestScope(sweepMessage(round, rounds.length, rounds[round - 1]!, mode === "sweep-low"), tests) : null,
     combine: combineSubmissions,
   };
 }
@@ -149,9 +152,9 @@ function sweepFor(changed: ChangedLines, mode: SecondLookMode): SecondLook {
 function afterFirstSubmission(config: Config, workspace: Workspace, changed: ChangedLines): { secondLook?: SecondLook } {
   if (config.secondLook === "off") return {};
   if (config.secondLook === "on" || config.secondLook === "small") {
-    return { secondLook: secondLookFor(workspace, [...changed.keys()], config.secondLook === "small") };
+    return { secondLook: secondLookFor(workspace, [...changed.keys()], config.secondLook === "small", config.tests) };
   }
-  return { secondLook: sweepFor(changed, config.secondLook) };
+  return { secondLook: sweepFor(changed, config.secondLook, config.tests) };
 }
 
 export interface ReviewOutcome {
@@ -240,7 +243,7 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
     const caller = `${seat} (${model}${focus ? `@${focus}` : ""})`;
     const seatWorkspace = track(caller, new Workspace(config.repoDir, config.diffPath, config.base));
     const submission = await runAgent({
-      chat, model, system: reviewerSystem(focus), prompt, workspace: seatWorkspace, submit: submitReview,
+      chat, model, system: withTestScope(reviewerSystem(focus), config.tests), prompt, workspace: seatWorkspace, submit: submitReview,
       deadline: reviewDeadline, maxTurns: config.maxTurns, log, caller,
       ...afterFirstSubmission(config, seatWorkspace, changed),
     });
@@ -271,7 +274,7 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
       const againBudget = { turns: config.maxTurns, minutes: Math.max(1, Math.round((reviewDeadline - Date.now()) / 60_000)) };
       const seatWorkspace = track(caller, new Workspace(config.repoDir, config.diffPath, config.base));
       const submission = await runAgent({
-        chat, model, system: reviewerSystem(null),
+        chat, model, system: withTestScope(reviewerSystem(null), config.tests),
         prompt: reviewerPrompt(pr, changed, diff, rules, documents, againBudget, section, decisions),
         workspace: seatWorkspace, submit: submitReview, deadline: reviewDeadline, maxTurns: config.maxTurns, log, caller,
         ...afterFirstSubmission(config, seatWorkspace, changed),
@@ -301,7 +304,7 @@ export async function review(config: Config, chat: Chat, log: (message: string) 
     const found = dedupe(proposals);
     const cited = new Set(found.map((candidate) => candidate.file));
     const quiet = [...changed.keys()].filter((file) => !cited.has(file) && !GENERATED.test(file)).slice(0, MAX_FILES_LISTED);
-    await reviewAgain(config.followUpModel, `follow-up (${config.followUpModel})`, followUpSection(found, quiet));
+    await reviewAgain(config.followUpModel, `follow-up (${config.followUpModel})`, withTestScope(followUpSection(found, quiet), config.tests));
   } else if (config.followUpModel) {
     log("follow-up skipped: too little review time is left");
   }

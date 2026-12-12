@@ -361,3 +361,26 @@ test("the merge verdict is skipped when too little time is left", async () => {
   assert.equal(outcome.mergeVerdict, undefined);
   assert.ok(logs.includes("merge verdict skipped: too little time is left"));
 });
+
+test("a focused test scope reaches every review pass: seats, the second look, the retry and the follow-up", async () => {
+  const sent: string[] = [];
+  const record = (messages: ChatMessage[]) => sent.push(...messages.map((message) => typeof message.content === "string" ? message.content : ""));
+  const empty: Chat = async (request) => {
+    record(request.messages);
+    return { role: "assistant", content: null, tool_calls: [{ id: `c${sent.length}`, type: "function", function: { name: "submit_review", arguments: JSON.stringify({ findings: [] }) } }] };
+  };
+  await review(configFor({ RB_CONFIG_TESTS: "focused", RB_CONFIG_SECOND_LOOK: "small" }), empty, () => {});
+  const finding = { file: "a.ts", start_line: 2, end_line: 2, severity: "medium", kind: "defect", title: "b is wrong", detail: "It is.", confidence: 0.9 };
+  const found: Chat = async (request) => {
+    record(request.messages);
+    return { role: "assistant", content: null, tool_calls: [{ id: `c${sent.length}`, type: "function", function: { name: "submit_review", arguments: JSON.stringify({ findings: [finding] }) } }] };
+  };
+  await review(configFor({ RB_CONFIG_TESTS: "focused", RB_CONFIG_SECOND_LOOK: "sweep-low", RB_CONFIG_FOLLOW_UP: "test/model", RB_CONFIG_VERIFY: "off" }), found, () => {});
+  const text = sent.join("\n");
+  for (const thorough of ["Several untested behaviors are several findings.", "- Tests that are missing or cannot fail,", "- New behavior with no test,", "a missing or weak test,", "cases the neighboring tests cover that the new tests lack"]) {
+    assert.ok(!text.includes(thorough), `a focused review never asks: ${thorough}`);
+  }
+  for (const focused of ["Look for a test of the change's main success path", "- Missing tests for the main success path", "- A main success path or ordinary failure with no test, unless", "a missing test for the main success path or an ordinary failure", "and a main success path or ordinary failure with no test."]) {
+    assert.ok(text.includes(focused), `a focused review asks: ${focused}`);
+  }
+});

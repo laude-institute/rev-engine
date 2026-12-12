@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Candidate } from "../src/findings.ts";
-import { assessMerge, mergeVerdictPrompt, parseMergeVerdict } from "../src/merge-verdict.ts";
+import { assessMerge, MERGE_VERDICT_SYSTEM, mergeVerdictPrompt, parseMergeVerdict } from "../src/merge-verdict.ts";
 import type { PriorDecisions } from "../src/prior.ts";
 import type { Workspace } from "../src/tools.ts";
 
@@ -60,4 +60,10 @@ test("a review with no findings is given no verdict, and no model is asked", asy
   });
   assert.equal(verdict, null);
   assert.equal(calls, 0);
+});
+
+test("a change that widens access holds the merge, and access the party already has does not count", () => {
+  const holds = MERGE_VERDICT_SYSTEM.slice(MERGE_VERDICT_SYSTEM.indexOf("has to be fixed before the merge when"), MERGE_VERDICT_SYSTEM.indexOf("Every other finding is optional"));
+  assert.match(holds, /- The change widens who can read or change something: a new permission, grant, role or token scope; a relaxed access or row-level security check;/);
+  assert.match(holds, /Access that the receiving party already has is not a widening\./);
 });
