@@ -317,7 +317,7 @@ const MAX_ADVICE_FILES = 50;
 const MAX_ADVICE_FILE_CHARS = 300;
 
 /** The distinct files of the advice findings, bounded to fit in the decision record. A file past the bounds is left out. */
-function adviceFilesOf(findings: Finding[]): string[] {
+export function adviceFilesOf(findings: Finding[]): string[] {
   return [...new Set(findings.map((finding) => finding.file))].filter((file) => file.length <= MAX_ADVICE_FILE_CHARS).slice(0, MAX_ADVICE_FILES);
 }
 
@@ -329,9 +329,8 @@ export function withHighBlockers(verdict: MergeVerdict, findings: Finding[]): Me
   const blocking = new Set(verdict.verdict === "ship_it" ? [] : verdict.blocking ?? []);
   const highs = findings.flatMap((finding, index) => finding.severity === "high" && !blocking.has(index) ? [index] : []);
   if (!highs.length) return verdict;
-  const summary = verdict.verdict === "ship_it"
-    ? `${highs.length === 1 ? "A high severity finding holds" : `${highs.length} high severity findings hold`} the merge.`
-    : verdict.summary;
+  const added = `${highs.length === 1 ? "A high severity finding holds" : `${highs.length} high severity findings hold`} the merge.`;
+  const summary = verdict.verdict === "ship_it" ? added : [verdict.summary?.trim(), `${highs.length === 1 ? "A high severity finding also holds" : `${highs.length} high severity findings also hold`} it.`].filter(Boolean).join(" ");
   return { ...verdict, verdict: verdict.verdict === "ship_it" ? "fix_first" : verdict.verdict, summary, blocking: [...blocking, ...highs].sort((a, b) => a - b) };
 }
 

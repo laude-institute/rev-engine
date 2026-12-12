@@ -8,6 +8,8 @@
 //   - it refuses a fix that is too big to be a fix, and does not clear when it changes files the findings were not
 //     about unless a fix for a finding needed them (the model says which, and the review shows it);
 //   - it clears only when every earlier finding is fixed and the new commits add little and nothing above low severity.
+//     After a blockers-only review, the earlier findings are only those that held the merge, the new commits keep it
+//     from clearing only with a high severity finding, and a change in an advice finding's file is not outside.
 import { hasMarker, MARKER, type Finding, type Severity } from "./comments.ts";
 import { formatRecommendation, readDecision, type Recommendation, type ReviewIdentity } from "./review-decision.ts";
 
@@ -28,7 +30,7 @@ export type BaseKind = "fast-follow" | "fix-then-merge";
 
 /** The most changed lines, outside test files, that the commits since a full review may have. */
 export const LINE_CAPS: Record<BaseKind, number> = { "fast-follow": 150, "fix-then-merge": 400 };
-/** A recheck clears with at most this many new findings, all low severity. */
+/** A recheck clears with at most this many new findings, all low severity. A blockers-only recheck has no such limit. */
 export const MAX_NEW_FINDINGS = 2;
 
 export interface ReviewRecord {

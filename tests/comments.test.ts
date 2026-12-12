@@ -4,7 +4,7 @@ import { parseMergeVerdict } from "../src/merge-verdict.ts";
 import { formatRecommendation, withDecision } from "../action/review-decision.ts";
 import { readBaseReview } from "../action/recheck.ts";
 import { textSimilarity } from "../src/findings.ts";
-import { buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation as decide, commentBody, LEGACY_MARKER, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
+import { adviceFilesOf, buildAgentReview, buildReview, earlierComment, textSimilarity as actionSimilarity, recommendation as decide, commentBody, LEGACY_MARKER, MARKER, parseHunks, place, withoutLineComments, type Finding, type Severity } from "../action/comments.ts";
 
 const recommendation = (...args: Parameters<typeof decide>) => formatRecommendation(decide(...args));
 
@@ -303,7 +303,7 @@ test("blockers-only holds the merge for every high severity finding, even when t
   assert.deepEqual(shipped.recheckFindings?.findings.map((item) => item.title), ["Saving drops records"]);
   const partial = buildReview({ ...base, fit, findings: [high, medium], mergeVerdict: { verdict: "fix_first", summary: "Fix the rare case.", blocking: [1] }, blockersOnly: true });
   assert.deepEqual(partial.recheckFindings?.findings.map((item) => item.title), ["Saving drops records", "A rare case misbehaves"]);
-  assert.match(partial.body, /Fix the rare case\./);
+  assert.match(partial.body, /Recommendation: fix, then merge\.\*\* Fix the rare case\. A high severity finding also holds it\./);
   const usual = buildReview({ ...base, fit, findings: [high, medium], mergeVerdict: { verdict: "ship_it", blocking: [] } });
   assert.equal(usual.advice, "ship it", "without blockers-only the verdict stands as it is");
 });
@@ -320,4 +320,11 @@ test("blockers-only never cuts a blocker by the cap on comments, and keeps its g
   assert.equal(summary.gate, "blockers");
   assert.deepEqual(summary.adviceFiles, ["docs/b.md"]);
   assert.deepEqual(summary.recheckFindings, parts.recheckFindings);
+});
+
+test("the advice files a decision record lists are distinct and bounded", () => {
+  const at = (file: string) => finding(file, 1, 1, "low");
+  assert.deepEqual(adviceFilesOf([at("a.ts"), at("a.ts"), at("b.ts")]), ["a.ts", "b.ts"]);
+  assert.deepEqual(adviceFilesOf([at("x".repeat(301)), at("c.ts")]), ["c.ts"]);
+  assert.equal(adviceFilesOf(Array.from({ length: 60 }, (_, index) => at(`f${index}.ts`))).length, 50);
 });

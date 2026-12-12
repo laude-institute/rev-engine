@@ -391,3 +391,15 @@ test("a decision record with an unknown gate, or a gate on a recheck, is not tru
   assert.equal(readDecision(forged({ mode: "human", base: null, gate: "blockers", advice_files: [1] }), identity, BASE), null);
   assert.equal(readDecision(forged({ mode: "human", base: null, advice_files: ["a.ts"] }), identity, BASE), null, "advice files only come with the blockers gate");
 });
+
+test("the plan command carries a blockers-only review's gate, and a change in an advice file is not outside", () => {
+  const fit = { verdict: "fits", summary: "It belongs.", reasons: [] };
+  const findings = [finding("docs/a.md", "low", "Advice"), finding("b.ts", "medium", "Blocking")];
+  const parts = buildReview({ ...fullInput(findings), fit, mergeVerdict: { verdict: "fix_first", summary: "Fix it.", blocking: [1] }, blockersOnly: true });
+  const body = withDecision(parts.body, { ...identity, head: BASE, mode: "human", advice: parts.advice!, fits: true, base: null, findings: parts.recheckFindings, gate: parts.gate, advice_files: parts.adviceFiles });
+  const result = plan("plan", [{ id: 1, commit_id: BASE, body }], "4\t1\tb.ts\n3\t0\tdocs/a.md\n2\t0\tc.ts\n");
+  assert.equal(result.plan.ok, true);
+  assert.equal(result.plan.gate, "blockers");
+  assert.deepEqual(result.plan.prior.map((item: { title: string }) => item.title), ["Blocking"]);
+  assert.deepEqual(result.plan.outside, ["c.ts"]);
+});
