@@ -156,7 +156,7 @@ test("a low-severity blocker is visible and eligible for recheck", () => {
   const head = "a".repeat(40);
   const body = withDecision(parts.body, { ...identity, head, mode: "human", advice: "fix, then merge", fits: true, base: null, findings: parts.recheckFindings });
   assert.deepEqual(readBaseReview({ id: 1, body, commit_id: head }, identity), {
-    ok: true, kind: "fix-then-merge", commit: head,
+    ok: true, kind: "fix-then-merge", commit: head, gate: "all",
     findings: [{
       file: blocker.file, start_line: blocker.start_line, end_line: blocker.end_line,
       severity: blocker.severity, title: blocker.title, detail: blocker.detail,
@@ -259,4 +259,36 @@ test("names the maintainer's decision in the recommendation when the fit check a
   assert.equal(recommendation([], fit), "**Recommendation: needs a maintainer's decision.** Should a feature in src/vibes/ ship its own migration?");
   assert.match(recommendation([finding("a", 1, 1)], fit), /migration\? Separately, 1 high severity finding should be fixed in any case\.$/);
   assert.match(recommendation([], { ...fit, question: undefined }), /part of it needs a maintainer's call\.$/);
+});
+
+test("blockers-only comments on just the findings that hold the merge and records only those for a recheck", () => {
+  const fit = { verdict: "fits", summary: "", reasons: [] };
+  const optional = { ...finding("src/a.ts", 11, 12, "medium"), title: "A rare case misbehaves" };
+  const blocker = { ...finding("src/a.ts", 42, 42, "medium"), title: "The main path loses data" };
+  const mergeVerdict = { verdict: "fix_first", summary: "Saving drops records.", blocking: [1] };
+  const parts = buildReview({ ...base, fit, findings: [optional, blocker], mergeVerdict, blockersOnly: true });
+  assert.deepEqual(parts.comments.map((comment) => comment.line), [42]);
+  assert.equal(parts.gate, "blockers");
+  assert.deepEqual(parts.recheckFindings?.findings.map((item) => item.title), ["The main path loses data"]);
+  assert.match(parts.body, /1 finding that holds the merge, see the inline comment/);
+  assert.match(parts.body, /<summary>1 more finding that does not hold the merge, advice to take up or leave<\/summary>\n\n- Medium severity, `src\/a.ts:11-12`\. \*\*A rare case misbehaves/);
+  assert.match(parts.body, /Recommendation: fix, then merge\./);
+});
+
+test("blockers-only posts no line comments when the merge verdict ships it", () => {
+  const fit = { verdict: "fits", summary: "", reasons: [] };
+  const parts = buildReview({ ...base, fit, findings: [finding("src/a.ts", 11, 12, "medium")], mergeVerdict: { verdict: "ship_it", blocking: [] }, blockersOnly: true });
+  assert.equal(parts.comments.length, 0);
+  assert.equal(parts.recheckFindings, null);
+  assert.equal(parts.advice, "ship it");
+  assert.match(parts.body, /No findings hold the merge\./);
+  assert.equal(withoutLineComments(parts).gate, "blockers");
+});
+
+test("blockers-only without a merge verdict posts every finding as usual", () => {
+  const findings = [finding("src/a.ts", 11, 12, "medium")];
+  const usual = buildReview({ ...base, findings });
+  const parts = buildReview({ ...base, findings, blockersOnly: true });
+  assert.deepEqual(parts, usual);
+  assert.equal(parts.gate, undefined);
 });

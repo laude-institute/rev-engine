@@ -206,3 +206,12 @@ test("OpenRouter API reviews stay on that endpoint despite unrelated Claude logi
   assert.equal(config.endpoint!.baseUrl, "https://openrouter.ai/api/v1");
   assert.equal(config.fallback, null);
 });
+
+test("reviews ask for every missing test unless a focused test scope is set", () => {
+  assert.equal(loadConfig(BASE).tests, "thorough");
+  assert.ok(!describeSettings(loadConfig(BASE)).includes("tests="), "the settings line of a run without it is unchanged");
+  const config = loadConfig({ ...BASE, RB_CONFIG_TESTS: "focused" });
+  assert.equal(config.tests, "focused");
+  assert.match(describeSettings(config), /tests=focused/);
+  assert.throws(() => loadConfig({ ...BASE, RB_CONFIG_TESTS: "some" }), /RB_CONFIG_TESTS/);
+});

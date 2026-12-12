@@ -343,3 +343,43 @@ test("an oversized review reserves space for the decision and leaves the merge t
   assert.equal(decision?.findings?.findings.length, 1);
   assert.equal(readBaseReview({ id: 1, commit_id: BASE, body }).ok, false);
 });
+
+test("after a blockers-only review, a recheck holds the merge only for those findings and for new high ones", () => {
+  const blockers = [{ ...finding("a.ts", "medium"), id: "F1" }];
+  const fixedAll: FixCheck[] = [{ id: "F1", state: "fixed", reason: "" }];
+  const cleared = judge(blockers, fixedAll, [finding("a.ts", "medium"), finding("a.ts", "low"), finding("a.ts", "low")], [], [], "blockers");
+  assert.equal(cleared.clear, true);
+  assert.match(formatRecommendation(cleared.recommendation), /^\*\*Recommendation: merge\.\*\* The new commits fix the finding that held the merge\. The new commits add 3 findings that do not hold the merge/);
+  assert.match(buildRecheckReview({ baseSha: BASE, head: HEAD, model: "m", prior: blockers, checks: fixedAll, result: cleared }), /#### Earlier findings that held the merge[\s\S]*<summary>3 findings, for a follow-up PR after the merge<\/summary>/);
+  const high = judge(blockers, fixedAll, [finding("a.ts", "high")], [], [], "blockers");
+  assert.equal(high.clear, false);
+  assert.equal(high.recommendation.advice, "fix, then merge");
+  const open = judge(blockers, [{ id: "F1", state: "partly_fixed", reason: "One path left." }], [], [], [], "blockers");
+  assert.equal(open.clear, false);
+  assert.match(formatRecommendation(open.recommendation), /fix, then merge\.\*\* 1 finding that held the merge is not fully fixed\./);
+  const unrelated = judge(blockers, fixedAll, [], ["b.ts"], [], "blockers");
+  assert.equal(unrelated.clear, false);
+  assert.equal(judge(blockers, fixedAll, [finding("a.ts", "medium")]).clear, false, "the default gate is unchanged");
+});
+
+test("a blockers-only review's decision record says so, and a recheck reads it", () => {
+  const fit = { verdict: "fits", summary: "It belongs.", reasons: [] };
+  const findings = [finding("a.ts", "medium", "Optional"), finding("b.ts", "medium", "Blocking")];
+  const parts = buildReview({ ...fullInput(findings), fit, mergeVerdict: { verdict: "fix_first", summary: "Fix it.", blocking: [1] }, blockersOnly: true });
+  const body = withDecision(parts.body, { ...identity, head: BASE, mode: "human", advice: parts.advice!, fits: true, base: null, findings: parts.recheckFindings, gate: parts.gate });
+  assert.equal(readDecision(body, identity, BASE)?.gate, "blockers");
+  const review = readBaseReview({ id: 1, commit_id: BASE, body });
+  assert.ok(review.ok);
+  assert.equal(review.gate, "blockers");
+  assert.deepEqual(review.findings.map((item) => item.title), ["Blocking"]);
+  const usual = readBaseReview(fullReview(findings));
+  assert.ok(usual.ok);
+  assert.equal(usual.gate, "all");
+});
+
+test("a decision record with an unknown gate, or a gate on a recheck, is not trusted", () => {
+  const forged = (decision: Record<string, unknown>) => `body\n\n<!-- rev-engine-decision:${Buffer.from(JSON.stringify({ v: 1, ...identity, head: BASE, fits: true, advice: "merge", ...decision })).toString("base64")} -->`;
+  assert.equal(readDecision(forged({ mode: "human", base: null, gate: "everything" }), identity, BASE), null);
+  assert.equal(readDecision(forged({ mode: "recheck", base: HEAD, gate: "blockers" }), identity, BASE), null);
+  assert.equal(readDecision(forged({ mode: "human", base: null, gate: "blockers" }), identity, BASE)?.gate, "blockers");
+});

@@ -20,6 +20,8 @@ interface Decision extends ReviewIdentity {
   fits: boolean;
   base: string | null;
   findings?: EncodedFindings | null;
+  /** "blockers" when the review recorded only the findings that hold the merge. Absent otherwise. */
+  gate?: "blockers";
 }
 
 export interface Recommendation {
@@ -60,6 +62,7 @@ export function readDecision(body: string, identity: ReviewIdentity, head: strin
     if (!["human", "agent", "recheck"].includes(decision.mode) || typeof decision.fits !== "boolean") return null;
     if (decision.advice !== null && !ADVICE.includes(decision.advice)) return null;
     if (decision.mode === "recheck" ? typeof decision.base !== "string" || !SHA.test(decision.base) || decision.base === head : decision.base !== null) return null;
+    if (decision.gate !== undefined && (decision.gate !== "blockers" || decision.mode !== "human")) return null;
     if (decision.findings != null) {
       const { findings, truncated } = decision.findings;
       if (decision.mode !== "human" || typeof truncated !== "boolean" || !Array.isArray(findings) || !findings.length) return null;

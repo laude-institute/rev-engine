@@ -215,6 +215,8 @@ export interface ReviewParts {
   comments: LineComment[];
   recheckFindings?: EncodedFindings | null;
   advice?: Advice;
+  /** "blockers" when only the findings that hold the merge got comments and were recorded for a recheck. */
+  gate?: "blockers";
 }
 
 export interface ReviewInput {
@@ -233,7 +235,14 @@ export interface ReviewInput {
   maxComments: number;
   /** Ids of earlier decided findings that this review's verifier found repeated, one per finding left out. */
   decided?: string[];
+  /**
+   * Comment only on the findings the merge verdict says must be fixed first, and record only those for a recheck.
+   * The rest are listed in the summary as advice. Without a merge verdict, every finding is posted as usual.
+   */
+  blockersOnly?: boolean;
 }
+
+const WEIGHED = ["ship_it", "fix_first", "not_safe"];
 
 function location(finding: Finding): string {
   return finding.start_line === finding.end_line ? `${finding.file}:${finding.start_line}` : `${finding.file}:${finding.start_line}-${finding.end_line}`;
@@ -308,8 +317,18 @@ export function recommendation(findings: Finding[], fit: Fit | null, mergeVerdic
  * built once without them and its summary is rebuilt with them afterwards.
  */
 export function buildReview(input: ReviewInput, links: Array<string | undefined> = []): ReviewParts {
+  const blocking = new Set<Finding>();
+  if (input.mergeVerdict?.verdict === "fix_first" || input.mergeVerdict?.verdict === "not_safe") {
+    for (const index of input.mergeVerdict.blocking ?? []) {
+      const finding = input.findings[index];
+      if (finding) blocking.add(finding);
+    }
+  }
+  const gated = Boolean(input.blockersOnly && input.mergeVerdict && WEIGHED.includes(input.mergeVerdict.verdict));
   // The findings arrive most severe first, so the cap keeps the most severe.
-  const serious = input.findings.filter((finding) => SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[input.minSeverity]);
+  const serious = gated
+    ? input.findings.filter((finding) => blocking.has(finding))
+    : input.findings.filter((finding) => SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[input.minSeverity]);
   const shown = serious.slice(0, input.maxComments);
   const collapsed = input.findings.filter((finding) => !shown.includes(finding));
   // A finding an open earlier comment already raised is listed with a link to it, never dropped.
@@ -340,25 +359,19 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
   const sections = [`### Automated review\n\n${formatRecommendation(decision)}\n\nReviewed commit ${input.head.slice(0, 7)} with ${input.model}, by reading the code. It did not run the code or look at the checks.`];
   if (input.fit) sections.push(fitSection(input.fit));
 
-  const blocking = new Set<Finding>();
-  if (input.mergeVerdict?.verdict === "fix_first" || input.mergeVerdict?.verdict === "not_safe") {
-    for (const index of input.mergeVerdict.blocking ?? []) {
-      const finding = input.findings[index];
-      if (finding) blocking.add(finding);
-    }
-  }
   if (blocking.size) {
     sections.push(`#### Merge blockers\n\n${[...blocking].map((finding) => `- ${finding.title} (\`${location(finding)}\`)`).join("\n")}`);
   }
 
   const lines: string[] = [];
-  if (!shown.length) lines.push(`No findings of ${level}.`);
+  if (!shown.length) lines.push(gated ? "No findings hold the merge." : `No findings of ${level}.`);
   if (placed.length) {
     const items = placed.map((finding, index) => {
       const title = finding.title.replace(/[.:]+$/, "");
       return `- ${rating(finding)}. ${links[index] ? `[${title}](${links[index]})` : title}.`;
     });
-    lines.push(`${count(placed.length, "finding")} of ${level}, see the inline ${placed.length === 1 ? "comment" : "comments"}:\n\n${items.join("\n")}`);
+    const which = gated ? `${count(placed.length, "finding")} that ${placed.length === 1 ? "holds" : "hold"} the merge` : `${count(placed.length, "finding")} of ${level}`;
+    lines.push(`${which}, see the inline ${placed.length === 1 ? "comment" : "comments"}:\n\n${items.join("\n")}`);
   }
   if (repeats.length) {
     const items = repeats.map(({ finding, earlier }) => `${listed(finding)} Already raised in ${earlier.html_url ? `[this comment](${earlier.html_url})` : "an earlier comment"}.`);
@@ -373,18 +386,25 @@ export function buildReview(input: ReviewInput, links: Array<string | undefined>
     lines.push(`${count(unplaced.length, "finding")} about lines the diff does not show:\n\n${titles.join("\n")}\n\n<details>\n<summary>Details of ${unplaced.length === 1 ? "this finding" : `these ${unplaced.length} findings`}</summary>\n\n${unplaced.map(listed).join("\n")}\n\n</details>`);
   }
   if (collapsed.length) {
-    const why = serious.length > shown.length ? "less severe or past the limit on comments" : "less severe";
-    lines.push(`<details>\n<summary>${count(collapsed.length, "more finding")}, ${why}</summary>\n\n${collapsed.map(listed).join("\n")}\n\n</details>`);
+    const one = collapsed.length === 1;
+    const summary = gated
+      ? `${count(collapsed.length, "more finding")} that ${one ? "does" : "do"} not hold the merge${serious.length > shown.length ? " or past the limit on comments" : ""}, advice to take up or leave`
+      : `${count(collapsed.length, "more finding")}, ${serious.length > shown.length ? "less severe or past the limit on comments" : "less severe"}`;
+    lines.push(`<details>\n<summary>${summary}</summary>\n\n${collapsed.map(listed).join("\n")}\n\n</details>`);
   }
   sections.push(`#### Findings\n\n${lines.join("\n\n")}`);
-  return { body: `${sections.join("\n\n")}\n\n${MARKER}`, comments, recheckFindings: collectRecheckFindings(input.findings, blocking), advice: decision.advice };
+  const recorded = gated ? input.findings.filter((finding) => blocking.has(finding)) : input.findings;
+  return {
+    body: `${sections.join("\n\n")}\n\n${MARKER}`, comments, recheckFindings: collectRecheckFindings(recorded, blocking), advice: decision.advice,
+    ...(gated ? { gate: "blockers" as const } : {}),
+  };
 }
 
 /** The same review with every comment moved into the summary, for when GitHub rejects a line. */
 export function withoutLineComments(parts: ReviewParts): ReviewParts {
   if (!parts.comments.length) return parts;
   const moved = parts.comments.map((comment) => `- \`${comment.path}:${comment.start_line ? `${comment.start_line}-` : ""}${comment.line}\` ${comment.body.replace(MARKER, "").trim().replace(/\n+/g, " ")}`).join("\n");
-  return { body: `${parts.body.replace(MARKER, "").trim()}\n\nGitHub did not accept the comments on lines, so they are listed here:\n\n${moved}\n\n${MARKER}`, comments: [], recheckFindings: parts.recheckFindings, advice: parts.advice };
+  return { body: `${parts.body.replace(MARKER, "").trim()}\n\nGitHub did not accept the comments on lines, so they are listed here:\n\n${moved}\n\n${MARKER}`, comments: [], recheckFindings: parts.recheckFindings, advice: parts.advice, ...(parts.gate ? { gate: parts.gate } : {}) };
 }
 
 /** Room under GitHub's limit of 65,536 characters for a review body. */

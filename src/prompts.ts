@@ -158,6 +158,30 @@ export function reviewerSystem(focus: string | null): string {
   return `${howToWork}\n${FOCUSES[focus]}\n${REVIEWER_SYSTEM.slice(lensesEnd)}`;
 }
 
+/** How much a review asks for missing tests. "thorough" is the full rubric; "focused" asks only for the tests that matter most. */
+export type TestScope = "thorough" | "focused";
+export const TEST_SCOPES: TestScope[] = ["thorough", "focused"];
+
+const FOCUSED_MISSING_TESTS = `Look for a test of the change's main success path, and of the failures that will happen in ordinary use, such as empty or invalid input, a refused permission, or an error or timeout from a dependency. Do not ask for tests of rare combinations, unlikely inputs or every branch. Report what is missing as one finding for the whole change, placed on the most important untested code, and list the cases that need a test. It is medium when the main success path has no test, and low otherwise.`;
+
+/** The sentences each prompt uses to ask for missing tests, and what a focused review asks instead. */
+const FOCUSED_TEST_EDITS: Array<[string, string]> = [
+  ["- For each new behavior, branch, error path and validation rule, find the test that exercises it. When there is none, report that as its own finding, placed on the untested code, and say which case needs a test. Several untested behaviors are several findings.", `- ${FOCUSED_MISSING_TESTS}`],
+  ["- Missing tests. List each new behavior, branch, error path and validation rule in the change, then find the test that exercises it. When there is none, report that as its own finding, placed on the untested code, and say which case needs a test. Several untested behaviors are several findings.", `- Missing tests. ${FOCUSED_MISSING_TESTS}`],
+  ["- Tests that are missing or cannot fail,", "- Missing tests for the main success path or for failures that will happen in ordinary use, tests that cannot fail,"],
+  ["- New behavior with no test, and tests that check too little to fail when the code is wrong.", "- A main success path or ordinary failure with no test, unless a finding already covers it, and tests that check too little to fail when the code is wrong."],
+  ["a missing or weak test,", "a missing test for the main success path or an ordinary failure, a weak test,"],
+];
+
+/**
+ * A prompt or message as a review with this test scope should read it. A thorough review gets the text unchanged.
+ * A focused one gets each request for missing tests narrowed; text that asks for none is unchanged.
+ */
+export function withTestScope(text: string, scope: TestScope): string {
+  if (scope === "thorough") return text;
+  return FOCUSED_TEST_EDITS.reduce((result, [from, to]) => result.replace(from, to), text);
+}
+
 export const SECOND_LOOK = `Your first pass is recorded. Before the review is final, look again for what a first pass usually misses:
 - Changed files you did not open, and callers or other uses of changed code you did not search for.
 - Places that should have changed together with this change but did not.

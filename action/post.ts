@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { buildAgentReview, buildReview, hasMarker, parseHunks, withoutLineComments, type ExistingComment, type Finding, type Fit, type MergeVerdict, type ReviewInput, type ReviewParts, type Severity } from "./comments.ts";
 import { isDecisionReply } from "./decisions.ts";
-import { buildRecheckReview, judge, type FixCheck, type PriorFinding, type ScopeCheck } from "./recheck.ts";
+import { buildRecheckReview, judge, type FixCheck, type Gate, type PriorFinding, type ScopeCheck } from "./recheck.ts";
 
 import { withDecision, type Advice } from "./review-decision.ts";
 
@@ -104,7 +104,7 @@ function fullDecision(parts: ReviewParts, input: ReviewInput): string {
   return withDecision(parts.body, {
     repo: nwo, pr: Number(number), head, mode: "human",
     advice: parts.advice, fits: input.fit?.verdict === "fits",
-    base: null, findings: parts.recheckFindings,
+    base: null, findings: parts.recheckFindings, ...(parts.gate ? { gate: parts.gate } : {}),
   });
 }
 
@@ -149,10 +149,10 @@ try {
   if (process.env.REVIEW_MODE?.trim() === "recheck") {
     // A recheck is one summary: what became of each earlier finding, and what the new commits add. Its findings
     // are the new commits' own, since the review ran on a diff of only them.
-    const plan = JSON.parse(await readFile(required("RECHECK_PLAN_PATH"), "utf8")) as { base: string; prior: PriorFinding[]; outside?: string[] };
+    const plan = JSON.parse(await readFile(required("RECHECK_PLAN_PATH"), "utf8")) as { base: string; prior: PriorFinding[]; outside?: string[]; gate?: Gate };
     const answers = JSON.parse(await readFile(required("RECHECK_CHECKS_PATH"), "utf8")) as { checks: FixCheck[]; scope?: ScopeCheck[] };
     const outside = plan.outside ?? [];
-    const result = judge(plan.prior, answers.checks, output.findings, outside, answers.scope ?? []);
+    const result = judge(plan.prior, answers.checks, output.findings, outside, answers.scope ?? [], plan.gate === "blockers" ? "blockers" : "all");
     const body = buildRecheckReview({ baseSha: plan.base, head, model, prior: plan.prior, checks: answers.checks, outside, scope: answers.scope ?? [], result });
     const response = await submit({ body, comments: [] }, decisionBody(body, "recheck", result.recommendation.advice, true, plan.base));
     if (!response.ok) throw new Error(`posting the review failed with status ${response.status}: ${(await response.text()).slice(0, 500)}`);
@@ -172,7 +172,7 @@ try {
   const diff = await readFile(required("DIFF_PATH"), "utf8");
   const input = {
     findings: output.findings, fit, mergeVerdict, hunks: parseHunks(diff), existing: await existingComments(), settled: await settledComments(), head,
-    model, minSeverity, maxComments, decided,
+    model, minSeverity, maxComments, decided, blockersOnly: process.env.BLOCKERS_ONLY?.trim() === "true",
   };
   const parts = buildReview(input);
 

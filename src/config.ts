@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Severity } from "./findings.ts";
 import { claudeLoginOf, engineProblem, fallbackOf, seatsOf, type Fallback } from "./claude-cli.ts";
 import { endpointOf, type Endpoint } from "./endpoint.ts";
-import { FOCUS_NAMES } from "./prompts.ts";
+import { FOCUS_NAMES, TEST_SCOPES, type TestScope } from "./prompts.ts";
 
 export type VerifyMode = "off" | "lenient" | "strict";
 export type SecondLookMode = "on" | "off" | "sweep" | "sweep-low" | "small";
@@ -51,6 +51,8 @@ export interface Config {
    * ("small"), or nothing ("off").
    */
   secondLook: SecondLookMode;
+  /** How much the reviewer asks for missing tests: the full rubric, or only the main success path and ordinary failures. */
+  tests: TestScope;
   /** A model that reviews again after the seats, told what they found. Null for none. */
   followUpModel: string | null;
   /** Review once more in a new conversation when every seat proposed nothing. */
@@ -143,6 +145,8 @@ export function loadConfig(env: Env): Config {
 
   const secondLook = (env.RB_CONFIG_SECOND_LOOK?.trim() || "on") as SecondLookMode;
   if (!["on", "off", "sweep", "sweep-low", "small"].includes(secondLook)) throw new Error("RB_CONFIG_SECOND_LOOK must be on, off, sweep, sweep-low or small");
+  const tests = (env.RB_CONFIG_TESTS?.trim() || "thorough") as TestScope;
+  if (!TEST_SCOPES.includes(tests)) throw new Error("RB_CONFIG_TESTS must be thorough or focused");
 
   const retryEmpty = env.RB_CONFIG_RETRY_EMPTY?.trim() || "on";
   if (!["on", "off"].includes(retryEmpty)) throw new Error("RB_CONFIG_RETRY_EMPTY must be on or off");
@@ -200,6 +204,7 @@ export function loadConfig(env: Env): Config {
     verify,
     recheck: recheck === "off" ? null : recheck as Severity,
     secondLook,
+    tests,
     followUpModel,
     retryEmpty: retryEmpty === "on",
     naive: naive === "on",
@@ -236,6 +241,7 @@ export function describeSettings(config: Config): string {
     `verify=${config.verify}`,
     ...(config.recheck ? [`recheck=${config.recheck}`] : []),
     `second_look=${config.secondLook}`,
+    ...(config.tests === "thorough" ? [] : [`tests=${config.tests}`]),
     `follow_up=${config.followUpModel ?? "off"}`,
     `retry_empty=${config.retryEmpty ? "on" : "off"}`,
     `min_severity=${config.minSeverity}`,

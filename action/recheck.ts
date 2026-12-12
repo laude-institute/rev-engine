@@ -42,8 +42,14 @@ export function latestFullReview(reviews: ReviewRecord[], identity: ReviewIdenti
   return reviews.filter((review) => hasMarker(review.body) && readDecision(review.body, identity, review.commit_id)?.mode !== "recheck").at(-1) ?? null;
 }
 
+/**
+ * Which earlier findings a recheck holds the merge for. "all": every finding the full review recorded. "blockers": the
+ * full review recorded only the findings its merge verdict said must be fixed first, because it ran with blockers-only.
+ */
+export type Gate = "all" | "blockers";
+
 export type BaseReview =
-  | { ok: true; kind: BaseKind; commit: string; findings: Finding[] }
+  | { ok: true; kind: BaseKind; commit: string; findings: Finding[]; gate: Gate }
   | { ok: false; reason: string };
 
 /** Whether a full review can be rechecked, and what it found. */
@@ -62,7 +68,7 @@ export function readBaseReview(review: ReviewRecord | null, identity: ReviewIden
   const encoded = decision.findings;
   if (!encoded) return { ok: false, reason: "The latest full review does not list its findings in a form a recheck can read, as reviews from before rechecks existed do not." };
   if (encoded.truncated) return { ok: false, reason: "The latest full review had too many findings for a recheck to be sure it checks them all." };
-  return { ok: true, kind, commit: review.commit_id, findings: encoded.findings };
+  return { ok: true, kind, commit: review.commit_id, findings: encoded.findings, gate: decision.gate === "blockers" ? "blockers" : "all" };
 }
 
 export interface ChangedFile {
@@ -147,6 +153,7 @@ export interface RecheckResult {
   /** Files outside the findings' files that no finding's fix was shown to need. */
   unrelated: string[];
   recommendation: Recommendation;
+  gate: Gate;
 }
 
 function count(n: number, noun: string): string {
@@ -160,9 +167,11 @@ export function unrelatedFiles(outside: string[], scope: ScopeCheck[]): string[]
 
 /**
  * Clears only when every earlier finding is fixed, every file outside the findings' files was needed by a fix, and the
- * new commits add at most MAX_NEW_FINDINGS, all low severity.
+ * new commits add at most MAX_NEW_FINDINGS, all low severity. After a blockers-only review, the earlier findings are
+ * only the ones that held the merge, and the new commits keep it from clearing only with a high severity finding.
  */
-export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[], outside: string[] = [], scope: ScopeCheck[] = []): RecheckResult {
+export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[], outside: string[] = [], scope: ScopeCheck[] = [], gate: Gate = "all"): RecheckResult {
+  if (gate === "blockers") return judgeBlockers(prior, checks, added, outside, scope);
   const unfixed = prior.filter((finding) => (checks.find((check) => check.id === finding.id)?.state ?? "open") !== "fixed");
   const unrelated = unrelatedFiles(outside, scope);
   const worse = (severity: Severity) => [...unfixed, ...added].filter((finding) => finding.severity === severity).length;
@@ -182,7 +191,31 @@ export function judge(prior: PriorFinding[], checks: FixCheck[], added: Finding[
   } else {
     explanation = `The new commits add ${count(added.length, "low severity finding")}, more than a recheck clears (${MAX_NEW_FINDINGS}). They can be fixed after the merge.`;
   }
-  return { clear, unfixed, added, unrelated, recommendation: { advice, explanation } };
+  return { clear, unfixed, added, unrelated, recommendation: { advice, explanation }, gate };
+}
+
+function judgeBlockers(prior: PriorFinding[], checks: FixCheck[], added: Finding[], outside: string[], scope: ScopeCheck[]): RecheckResult {
+  const unfixed = prior.filter((finding) => (checks.find((check) => check.id === finding.id)?.state ?? "open") !== "fixed");
+  const unrelated = unrelatedFiles(outside, scope);
+  const high = added.filter((finding) => finding.severity === "high").length;
+  const clear = !unfixed.length && !unrelated.length && !high;
+  let advice: Recommendation["advice"];
+  let explanation: string;
+  if (clear) {
+    advice = "merge";
+    const rest = added.length ? ` The new commits add ${count(added.length, "finding")} that ${added.length === 1 ? "does" : "do"} not hold the merge, for a follow-up PR rather than another push to this one.` : "";
+    explanation = `The new commits fix ${prior.length === 1 ? "the finding" : `the ${prior.length} findings`} that held the merge.${rest}`;
+  } else if (unfixed.length) {
+    advice = "fix, then merge";
+    explanation = `${count(unfixed.length, "finding")} that held the merge ${unfixed.length === 1 ? "is" : "are"} not fully fixed.`;
+  } else if (high) {
+    advice = "fix, then merge";
+    explanation = `The new commits add ${count(high, "high severity finding")}, to fix first.`;
+  } else {
+    advice = "merge and fast-follow";
+    explanation = `The new commits also change ${count(unrelated.length, "file")} that no earlier finding needed (${unrelated.slice(0, 3).map((file) => `\`${file}\``).join(", ")}${unrelated.length > 3 ? ", ..." : ""}), so a full review should read that change.`;
+  }
+  return { clear, unfixed, added, unrelated, recommendation: { advice, explanation }, gate: "blockers" };
 }
 
 export interface RecheckReviewInput {
@@ -225,13 +258,13 @@ export function buildRecheckReview(input: RecheckReviewInput): string {
     const line = `- ${state === "fixed" ? "✅" : "❌"} ${STATE_LABEL[state]}: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\``;
     return state !== "fixed" && check?.reason ? `${line} ${check.reason}` : line;
   });
-  sections.push(`#### Earlier findings\n\n${earlier.join("\n")}`);
+  sections.push(`#### ${result.gate === "blockers" ? "Earlier findings that held the merge" : "Earlier findings"}\n\n${earlier.join("\n")}`);
   if (result.added.length) {
     const added = result.added.map((finding) => `- ${finding.severity === "high" ? "High" : finding.severity === "medium" ? "Medium" : "Low"}: **${finding.title.replace(/[.:]+$/, "")}.** \`${location(finding)}\` ${firstSentence(finding.detail)}`);
     // A clearing recheck's low findings are not work for this pull request: an agent that fixes them pushes a commit,
     // which leaves this recheck behind the head and stops the automatic merge. So they are collapsed and say so.
     sections.push(result.clear
-      ? `#### New findings, not blocking\n\n<details>\n<summary>${count(added.length, "low severity finding")}, for a follow-up PR after the merge</summary>\n\n${added.join("\n")}\n\n</details>`
+      ? `#### New findings, not blocking\n\n<details>\n<summary>${count(added.length, result.gate === "blockers" ? "finding" : "low severity finding")}, for a follow-up PR after the merge</summary>\n\n${added.join("\n")}\n\n</details>`
       : `#### New findings\n\n${added.join("\n")}`);
   } else {
     sections.push("#### New findings\n\nNone.");
