@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { completeEntries, runAgent } from "../src/agent.ts";
 import { ModelError, type Chat, type ChatMessage, type ChatRequest } from "../src/llm.ts";
+import { submitMergeVerdict } from "../src/merge-verdict.ts";
 import { submitReview } from "../src/prompts.ts";
-import type { Workspace } from "../src/tools.ts";
+import type { ToolDefinition, Workspace } from "../src/tools.ts";
 
 const workspace = { call: async (name: string) => JSON.stringify({ ok: true, tool: name }) } as unknown as Workspace;
 
@@ -24,7 +25,7 @@ function scripted(replies: Array<ChatMessage | Error>): { chat: Chat; requests: 
   return { chat, requests };
 }
 
-function options(chat: Chat, overrides: { deadline?: number; maxTurns?: number } = {}) {
+function options(chat: Chat, overrides: { deadline?: number; maxTurns?: number; submit?: ToolDefinition } = {}) {
   return {
     chat, model: "test/model", system: "system", prompt: "prompt", workspace, submit: submitReview,
     deadline: Date.now() + 3_600_000, maxTurns: 10, log: () => {}, ...overrides,
@@ -175,4 +176,75 @@ test("asks again after a cut-off submission while there is time, and falls back 
   const failed = scripted([toolCall("submit_review", CUT_OFF), new ModelError(400, "bad request")]);
   const result = await runAgent(options(failed.chat));
   assert.equal((result.findings as unknown[]).length, 2);
+});
+
+test("ignores incidental JSON in prose that violates submit schema types, enums, or additionalProperties", async () => {
+  const { chat, requests } = scripted([
+    { role: "assistant", content: 'Checking config `{"timeout": 30}` before reading callers.' },
+    { role: "assistant", content: '```json\n{"findings": "not-an-array"}\n```' },
+    { role: "assistant", content: '```json\n{"findings": [], "other_tool_flag": true}\n```' },
+    toolCall("submit_review", '{"findings":[{"file":"a.ts"}]}', "c2"),
+  ]);
+  assert.deepEqual(await runAgent(options(chat)), { findings: [{ file: "a.ts" }] });
+  assert.equal(requests.length, 4);
+  assert.match(String(requests[1]!.messages.at(-1)!.content), /call submit_review/);
+  assert.match(String(requests[2]!.messages.at(-1)!.content), /call submit_review/);
+  assert.match(String(requests[3]!.messages.at(-1)!.content), /call submit_review/);
+
+  const badEnum = scripted([
+    { role: "assistant", content: '```json\n{"verdict": "maybe", "blocking": []}\n```' },
+    toolCall("submit_merge_verdict", '{"verdict":"ship_it","blocking":[]}', "c3"),
+  ]);
+  assert.deepEqual(
+    await runAgent(options(badEnum.chat, { submit: submitMergeVerdict })),
+    { verdict: "ship_it", blocking: [] },
+  );
+  assert.equal(badEnum.requests.length, 2);
+  assert.match(String(badEnum.requests[1]!.messages.at(-1)!.content), /call submit_merge_verdict/);
+});
+
+test("prefers the final matching fenced JSON block over earlier illustrative examples", async () => {
+  const { chat } = scripted([
+    {
+      role: "assistant",
+      content: [
+        'For example, an empty review looks like:\n```json\n{"findings": []}\n```',
+        'Here is the actual review:\n```json\n{"findings": [{"file": "real.ts"}]}\n```',
+      ].join("\n\n"),
+    },
+  ]);
+  assert.deepEqual(await runAgent(options(chat)), { findings: [{ file: "real.ts" }] });
+});
+
+test("preserves prior secondLook submissions and continues rounds when a reply submits JSON as text", async () => {
+  const combine = (submissions: Array<Record<string, unknown>>) => ({
+    findings: submissions.flatMap((item) => item.findings as string[]),
+  });
+
+  // Round 1 via tool call, round 2 via plain-text JSON must combine both instead of dropping round 1.
+  const secondAsText = scripted([
+    toolCall("submit_review", '{"findings":["first"]}'),
+    { role: "assistant", content: '```json\n{"findings":["second"]}\n```' },
+  ]);
+  assert.deepEqual(
+    await runAgent({
+      ...options(secondAsText.chat),
+      secondLook: { message: (round: number) => round === 1 ? "look again" : null, combine },
+    }),
+    { findings: ["first", "second"] },
+  );
+
+  // Round 1 via plain-text JSON must still trigger round 2 and combine all rounds.
+  const firstAsText = scripted([
+    { role: "assistant", content: '```json\n{"findings":["first"]}\n```' },
+    toolCall("submit_review", '{"findings":["second"]}', "c2"),
+  ]);
+  assert.deepEqual(
+    await runAgent({
+      ...options(firstAsText.chat),
+      secondLook: { message: (round: number) => round === 1 ? "look again" : null, combine },
+    }),
+    { findings: ["first", "second"] },
+  );
+  assert.match(String(firstAsText.requests[1]!.messages.at(-1)!.content), /look again/);
 });

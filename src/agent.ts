@@ -56,13 +56,59 @@ function parseObject(text: string): Record<string, unknown> | null {
   }
 }
 
+interface JsonSchemaProperty {
+  type?: unknown;
+  enum?: unknown;
+}
+
+function matchesType(field: unknown, expected: unknown): boolean {
+  const allowed = Array.isArray(expected) ? expected : typeof expected === "string" ? [expected] : [];
+  if (!allowed.length) return true;
+  return allowed.some((type) =>
+    (type === "array" && Array.isArray(field)) ||
+    (type === "null" && field === null) ||
+    (type === "string" && typeof field === "string") ||
+    (type === "number" && typeof field === "number") ||
+    (type === "integer" && typeof field === "number" && Number.isInteger(field)) ||
+    (type === "boolean" && typeof field === "boolean") ||
+    (type === "object" && field !== null && typeof field === "object" && !Array.isArray(field)),
+  );
+}
+
+function matchesSubmitSchema(value: Record<string, unknown>, submit: ToolDefinition): boolean {
+  const schema = submit.function.parameters as {
+    required?: unknown;
+    properties?: Record<string, JsonSchemaProperty>;
+    additionalProperties?: unknown;
+  };
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((key): key is string => typeof key === "string")
+    : [];
+  const properties = schema.properties ?? {};
+  for (const key of required) {
+    if (!Object.hasOwn(value, key)) return false;
+  }
+  for (const [key, field] of Object.entries(value)) {
+    const prop = Object.hasOwn(properties, key) ? properties[key] : undefined;
+    if (!prop) {
+      if (schema.additionalProperties === false && schema.properties) return false;
+      continue;
+    }
+    if (!matchesType(field, prop.type)) return false;
+    if (Array.isArray(prop.enum) && !prop.enum.includes(field)) return false;
+  }
+  return true;
+}
+
 /** Some models answer in prose with a JSON block instead of calling the submit tool. */
-function objectFromText(text: string): Record<string, unknown> | null {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const candidates = [fenced?.[1], text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)];
+function objectFromText(text: string, submit: ToolDefinition): Record<string, unknown> | null {
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((match) => match[1]).reverse();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  const candidates = [...fenced, start >= 0 && end > start ? text.slice(start, end + 1) : undefined];
   for (const candidate of candidates) {
     const value = candidate ? parseObject(candidate) : null;
-    if (value) return value;
+    if (value && matchesSubmitSchema(value, submit)) return value;
   }
   return null;
 }
@@ -232,8 +278,15 @@ async function loop(options: AgentOptions, held: Held): Promise<Record<string, u
     }
 
     if (!calls.length) {
-      const value = reply.content ? objectFromText(reply.content) : null;
-      if (value) return value;
+      const value = reply.content ? objectFromText(reply.content, submit) : null;
+      if (value) {
+        held.partial = null;
+        held.submissions.push(value);
+        const next = secondLook && !wrappingUp && deadline - Date.now() > 2 * wrapUpMs ? secondLook.message(held.submissions.length) : null;
+        if (!next) return secondLook && held.submissions.length > 1 ? secondLook.combine(held.submissions) : value;
+        push({ role: "user", content: next });
+        continue;
+      }
       push({ role: "user", content: `Continue. When you are done, call ${submitName}; do not answer in plain text.` });
       continue;
     }
